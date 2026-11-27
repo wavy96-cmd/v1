@@ -1,0 +1,1375 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Disc3,
+  FileText,
+  Globe2,
+  Headphones,
+  ImagePlus,
+  ListMusic,
+  Loader2,
+  Megaphone,
+  Play,
+  Plus,
+  Radio,
+  Rocket,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import type {
+  ArkState,
+  ShowbizDistributionPlatform,
+  ShowbizDistributionRecord,
+  ShowbizLyricBarPresetId,
+  ShowbizMusicRelease,
+  ShowbizMusicReleaseType,
+  ShowbizPhonePost,
+  ShowbizPhoneState,
+  ShowbizReleaseTrackItem,
+} from '../types/ark';
+import { hasImageGeneratorConfigured } from '../types/ark';
+import { formatCompactCountDot, formatUsdStandard } from '../utils/currencyFormat';
+import {
+  ensureShowbizEconomyState,
+  refreshShowbizChartsAndMarket,
+} from '../utils/showbizEconomy';
+import {
+  composeAndGenerateMusicCoverWithAi,
+  compressMusicCoverAvatar,
+  evaluateMainShowbizFame,
+  generateMusicFanReactionsWithAi,
+  getStoryClockCompactLabel,
+  syncYoutubeSubLeaderboard,
+} from '../utils/showbizMediaEngine';
+import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
+import {
+  buildRegionSpotifyCharts,
+  getShowbizRegionMeta,
+  resolveActiveFourBarFocus,
+  resolveShowbizRegion,
+  SHOWBIZ_LYRIC_BAR_PRESETS,
+  sliceLyricsIntoFourBarBlocks,
+} from '../utils/showbizRegionEngine';
+
+interface ShowbizDistributorAppProps {
+  state: ArkState;
+  phone: ShowbizPhoneState;
+  onUpdatePhone: (
+    updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
+  ) => void;
+  onBridgeToStory: (
+    storyPrompt: string,
+    options?: { autoSend?: boolean },
+  ) => void;
+  onOpenSpotify?: () => void;
+  onShowBanner?: (text: string, type?: 'info' | 'err') => void;
+}
+
+const DISTRIBUTOR_PRESETS = [
+  'Independent Self-Release',
+  'DistroKid',
+  'AWAL / Sony Orchard',
+  'UnitedMasters',
+  'Interscope / UMG',
+  'Empire Distribution',
+];
+
+const RELEASE_TYPE_LABELS: Record<ShowbizMusicReleaseType, string> = {
+  single: 'Single',
+  mv: 'MV Official',
+  ep: 'EP / Mini Album',
+  demo: 'Demo / SoundCloud Cut',
+  live: 'Live Session',
+};
+
+const GENRE_PRESETS = [
+  'West Coast Hip-Hop / R&B',
+  'Pop / Alt-Pop',
+  'R&B / Neo-Soul',
+  'Trap / Melodic Rap',
+  'Indie / Synthpop',
+  'Ballad / Acoustic',
+];
+
+interface DraftEpTrack {
+  id: string;
+  title: string;
+  featuredArtist: string;
+  description: string;
+  lyrics: string;
+  lyricBarPresetId: ShowbizLyricBarPresetId;
+  lyricBarFocusText: string;
+}
+
+function createDraftEpTrack(seedIndex: number): DraftEpTrack {
+  return {
+    id: `draft_tr_${Date.now()}_${seedIndex}_${Math.random().toString(36).slice(2, 6)}`,
+    title: '',
+    featuredArtist: '',
+    description: '',
+    lyrics: '',
+    lyricBarPresetId: 'hook_4',
+    lyricBarFocusText: '',
+  };
+}
+
+function createInitialEpTrackDrafts(): DraftEpTrack[] {
+  return [createDraftEpTrack(1), createDraftEpTrack(2), createDraftEpTrack(3)];
+}
+
+export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
+  React.memo(
+    ({
+      state,
+      phone,
+      onUpdatePhone,
+      onBridgeToStory,
+      onOpenSpotify,
+      onShowBanner,
+    }) => {
+      const mc = useMemo(
+        () => getShowbizMcProfile(state),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [
+          state.player,
+          state.companions,
+          state.activeCompanionId,
+          state.activeStoryCompanionId,
+          state.showbizPhone?.customDisplayName,
+          state.showbizPhone?.customHandle,
+        ],
+      );
+
+      const activeRegion = useMemo(
+        () => resolveShowbizRegion(state, phone),
+        [state, phone],
+      );
+      const regionMeta = useMemo(
+        () => getShowbizRegionMeta(activeRegion),
+        [activeRegion],
+      );
+      const fame = useMemo(
+        () => evaluateMainShowbizFame(state, phone),
+        [state, phone],
+      );
+      const clockLabel = getStoryClockCompactLabel(state);
+      const canGenImages = hasImageGeneratorConfigured(state.config);
+
+      // Form state
+      const [title, setTitle] = useState('');
+      const [releaseType, setReleaseType] =
+        useState<ShowbizMusicReleaseType>('single');
+      const [genre, setGenre] = useState(
+        activeRegion === 'us_west_global'
+          ? 'West Coast Hip-Hop / R&B'
+          : 'Pop / Alt-Pop',
+      );
+      const [distributor, setDistributor] = useState('DistroKid');
+      const [description, setDescription] = useState('');
+      const [lyrics, setLyrics] = useState('');
+      const [lyricBarPresetId, setLyricBarPresetId] =
+        useState<ShowbizLyricBarPresetId>('hook_4');
+      const [lyricBarFocusText, setLyricBarFocusText] = useState('');
+      const [coverAvatarData, setCoverAvatarData] = useState<
+        string | undefined
+      >(undefined);
+      const [coverPrompt, setCoverPrompt] = useState('');
+
+      // Multi-track EP / Mini Album state
+      const [epTracks, setEpTracks] = useState<DraftEpTrack[]>(() =>
+        createInitialEpTrackDrafts(),
+      );
+      const [expandedTrackId, setExpandedTrackId] = useState<string>('');
+
+      const isEpMode = releaseType === 'ep';
+
+      const activeExpandedTrackId = useMemo(() => {
+        if (!epTracks.length) return '';
+        if (expandedTrackId && epTracks.some((t) => t.id === expandedTrackId)) {
+          return expandedTrackId;
+        }
+        return epTracks[0].id;
+      }, [epTracks, expandedTrackId]);
+
+      const [platforms, setPlatforms] = useState<
+        Record<ShowbizDistributionPlatform, boolean>
+      >({
+        youtube: true,
+        spotify: true,
+        billboard: true,
+        insta: true,
+      });
+
+      const [uploadingCover, setUploadingCover] = useState(false);
+      const [generatingCover, setGeneratingCover] = useState(false);
+      const [distributing, setDistributing] = useState(false);
+
+      const coverInputRef = useRef<HTMLInputElement | null>(null);
+
+      const fourBarBlocks = useMemo(
+        () => sliceLyricsIntoFourBarBlocks(lyrics),
+        [lyrics],
+      );
+      const activeFourBarText = useMemo(() => {
+        if (lyricBarFocusText.trim()) return lyricBarFocusText.trim();
+        return resolveActiveFourBarFocus(lyrics, lyricBarPresetId);
+      }, [lyricBarFocusText, lyrics, lyricBarPresetId]);
+
+      const handleAddEpTrack = () => {
+        if (epTracks.length >= 20) {
+          onShowBanner?.('EP / Mini Album hỗ trợ tối đa 20 ca khúc.', 'err');
+          return;
+        }
+        const next = createDraftEpTrack(epTracks.length + 1);
+        setEpTracks((prev) => [...prev, next]);
+        setExpandedTrackId(next.id);
+      };
+
+      const handleUpdateEpTrack = (
+        id: string,
+        patch: Partial<DraftEpTrack>,
+      ) => {
+        setEpTracks((prev) =>
+          prev.map((tr) => (tr.id === id ? { ...tr, ...patch } : tr)),
+        );
+      };
+
+      const handleRemoveEpTrack = (id: string) => {
+        setEpTracks((prev) => {
+          if (prev.length <= 1) return prev;
+          return prev.filter((tr) => tr.id !== id);
+        });
+      };
+
+      const handleMoveEpTrack = (index: number, direction: -1 | 1) => {
+        setEpTracks((prev) => {
+          const target = index + direction;
+          if (target < 0 || target >= prev.length) return prev;
+          const copy = [...prev];
+          const [moved] = copy.splice(index, 1);
+          copy.splice(target, 0, moved);
+          return copy;
+        });
+      };
+
+      const history = phone.distributionHistory || [];
+      const totalRoyalties = useMemo(
+        () =>
+          (phone.musicReleases || []).reduce(
+            (sum, r) => sum + (r.royaltyEarnedUsd || 0),
+            0,
+          ),
+        [phone.musicReleases],
+      );
+
+      const togglePlatform = (key: ShowbizDistributionPlatform) => {
+        setPlatforms((prev) => ({ ...prev, [key]: !prev[key] }));
+      };
+
+      const handlePickCover = async (file: File) => {
+        setUploadingCover(true);
+        try {
+          const res = await compressMusicCoverAvatar(file, {
+            maxEdge: 220,
+            quality: 0.78,
+          });
+          if (!res.ok || !res.imageData) {
+            onShowBanner?.(res.error || 'Không thể nén ảnh bìa.', 'err');
+            return;
+          }
+          setCoverAvatarData(res.imageData);
+          onShowBanner?.(
+            `Đã chọn ảnh bìa phát hành (~${res.approxKb || 16} KB).`,
+            'info',
+          );
+        } finally {
+          setUploadingCover(false);
+        }
+      };
+
+      const handleGenCover = async () => {
+        if (generatingCover) return;
+        if (!title.trim()) {
+          onShowBanner?.('Hãy nhập Tên sản phẩm trước khi tạo bìa AI.', 'err');
+          return;
+        }
+        setGeneratingCover(true);
+        try {
+          const epPreviewDesc = isEpMode
+            ? [
+                description.trim(),
+                epTracks
+                  .map((t, i) =>
+                    t.title.trim() ? `#${i + 1} ${t.title.trim()}` : '',
+                  )
+                  .filter(Boolean)
+                  .join(', '),
+              ]
+                .filter(Boolean)
+                .join(' — Tracks: ')
+            : description.trim() || activeFourBarText || lyrics.slice(0, 200);
+          const res = await composeAndGenerateMusicCoverWithAi(state, {
+            title: title.trim(),
+            genre: genre.trim() || 'Pop / R&B',
+            releaseType,
+            description: epPreviewDesc,
+            artistName: mc.name,
+          });
+          setCoverPrompt(res.coverPrompt);
+          if (res.coverAvatarData) {
+            setCoverAvatarData(res.coverAvatarData);
+          }
+          onShowBanner?.(res.note, 'info');
+        } finally {
+          setGeneratingCover(false);
+        }
+      };
+
+      const handleDistributeNow = async () => {
+        if (distributing) return;
+        const cleanTitle = title.trim();
+        if (!cleanTitle) {
+          onShowBanner?.('Hãy nhập Tên ca khúc / sản phẩm trước khi phân phối.', 'err');
+          return;
+        }
+        const selectedPlatforms = (
+          Object.entries(platforms) as Array<
+            [ShowbizDistributionPlatform, boolean]
+          >
+        )
+          .filter(([, on]) => on)
+          .map(([k]) => k);
+        if (selectedPlatforms.length === 0) {
+          onShowBanner?.('Hãy chọn ít nhất 1 nền tảng phát hành.', 'err');
+          return;
+        }
+
+        setDistributing(true);
+        try {
+          const now = Date.now();
+          let normalizedTracks: ShowbizReleaseTrackItem[] | undefined;
+          let cleanLyrics = lyrics.trim();
+          let focusText =
+            lyricBarFocusText.trim() ||
+            resolveActiveFourBarFocus(cleanLyrics, lyricBarPresetId);
+
+          if (isEpMode) {
+            const validDrafts = epTracks.filter(
+              (tr) =>
+                tr.title.trim().length > 0 ||
+                tr.lyrics.trim().length > 0 ||
+                tr.description.trim().length > 0,
+            );
+            if (validDrafts.length === 0) {
+              onShowBanner?.(
+                'Hãy nhập tên ít nhất 1 ca khúc trong Tracklist của EP / Mini Album.',
+                'err',
+              );
+              setDistributing(false);
+              return;
+            }
+            normalizedTracks = validDrafts.map((tr, idx) => {
+              const trLyrics = tr.lyrics.trim();
+              const trFocus =
+                tr.lyricBarFocusText.trim() ||
+                resolveActiveFourBarFocus(trLyrics, tr.lyricBarPresetId);
+              const trDesc = tr.description.trim() || description.trim();
+              return {
+                id: `sb_tr_${now}_${idx + 1}_${Math.random().toString(36).slice(2, 5)}`,
+                trackNumber: idx + 1,
+                title: tr.title.trim() || `Track ${idx + 1}`,
+                ...(tr.featuredArtist.trim()
+                  ? { featuredArtist: tr.featuredArtist.trim() }
+                  : {}),
+                ...(trDesc ? { description: trDesc } : {}),
+                ...(trLyrics ? { lyrics: trLyrics } : {}),
+                lyricBarPresetId: tr.lyricBarPresetId,
+                ...(trFocus ? { lyricBarFocusText: trFocus } : {}),
+              };
+            });
+
+            // Compose top-level compatibility summary so legacy views & POV bridges always see full lyrics
+            cleanLyrics = normalizedTracks
+              .map((tr) =>
+                tr.lyrics
+                  ? `[Track #${String(tr.trackNumber).padStart(2, '0')} — ${tr.title}]\n${tr.lyrics}`
+                  : '',
+              )
+              .filter(Boolean)
+              .join('\n\n')
+              .slice(0, 12000);
+            const firstFocusTrack = normalizedTracks.find(
+              (tr) => tr.lyricBarFocusText,
+            );
+            focusText = firstFocusTrack?.lyricBarFocusText || '';
+          }
+
+          const draftRelease: ShowbizMusicRelease = {
+            id: `sb_rel_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            title: cleanTitle,
+            releaseType,
+            genre: genre.trim() || 'Pop / R&B',
+            artistName: mc.name,
+            artistHandle: mc.handle || makeShowbizHandle(mc.name),
+            description: description.trim(),
+            ...(normalizedTracks && normalizedTracks.length > 0
+              ? { tracks: normalizedTracks }
+              : {}),
+            ...(cleanLyrics ? { lyrics: cleanLyrics } : {}),
+            lyricBarPresetId:
+              normalizedTracks?.[0]?.lyricBarPresetId || lyricBarPresetId,
+            ...(focusText ? { lyricBarFocusText: focusText } : {}),
+            distributorName: distributor.trim() || 'Independent',
+            distributedPlatforms: selectedPlatforms,
+            ...(coverAvatarData ? { coverAvatarData } : {}),
+            ...(coverPrompt.trim() ? { coverPrompt: coverPrompt.trim() } : {}),
+            viewsCount: 0,
+            likesCount: 0,
+            sharesCount: 0,
+            comments: [],
+            createdAt: now,
+            storyTimeLabel: clockLabel,
+            lastRefreshedAt: now,
+          };
+
+          const reactRes = await generateMusicFanReactionsWithAi(
+            state,
+            phone,
+            draftRelease,
+            { isInitialUpload: true },
+          );
+
+          // EP nhiều bài có tổng lượt stream chia đều qua nhiều track hơn Single một chút (nhưng vẫn bám sát tầm fame thật)
+          const epTrackMultiplier =
+            normalizedTracks && normalizedTracks.length > 1
+              ? 1 + Math.min(0.65, (normalizedTracks.length - 1) * 0.14)
+              : 1;
+
+          // Tính lượt stream Spotify & tiền bản quyền thực tế bám đúng tầm fame (KHÔNG bơm ảo)
+          const spotifyEnabled = selectedPlatforms.includes('spotify');
+          const spotifyInitialStreams = spotifyEnabled
+            ? Math.max(
+                180,
+                Math.round(
+                  (reactRes.deltaViews * 0.72 +
+                    fame.spotifyMonthlyListeners * 0.045) *
+                    epTrackMultiplier,
+                ),
+              )
+            : 0;
+          const spotifyDailyStreams = spotifyEnabled
+            ? Math.max(60, Math.round(spotifyInitialStreams * 0.28))
+            : 0;
+          const spotifyMonthlyDelta = spotifyEnabled
+            ? Math.max(12, Math.round(spotifyInitialStreams * 0.18))
+            : 0;
+
+          // Doanh thu royalty ước tính thực tế (~$0.0038 / stream Spotify + ~$0.0018 / view YouTube)
+          const estRoyaltyUsd = Math.max(
+            2,
+            Math.round(
+              spotifyInitialStreams * 0.0038 + reactRes.deltaViews * 0.0018,
+            ),
+          );
+
+          const finalizedRelease: ShowbizMusicRelease = {
+            ...draftRelease,
+            viewsCount: selectedPlatforms.includes('youtube')
+              ? reactRes.deltaViews
+              : Math.round(reactRes.deltaViews * 0.35),
+            likesCount: reactRes.deltaLikes,
+            sharesCount: reactRes.deltaShares,
+            trendingRank: reactRes.trendingRank,
+            fanBuzzSummary: reactRes.fanBuzzSummary,
+            comments: reactRes.newComments,
+            spotifyStreams: spotifyInitialStreams,
+            spotifyDailyStreams,
+            royaltyEarnedUsd: estRoyaltyUsd,
+            lastRefreshedAt: Date.now(),
+          };
+
+          const distRecord: ShowbizDistributionRecord = {
+            id: `sb_dist_${now}`,
+            releaseId: finalizedRelease.id,
+            title: finalizedRelease.title,
+            artistName: finalizedRelease.artistName,
+            distributorName: finalizedRelease.distributorName || 'Independent',
+            platforms: selectedPlatforms,
+            publishedAt: now,
+            status: 'live',
+            estimatedRoyaltyUsd: estRoyaltyUsd,
+            region: activeRegion,
+            ...(coverAvatarData ? { coverAvatarData } : {}),
+            ...(normalizedTracks && normalizedTracks.length > 0
+              ? { trackCount: normalizedTracks.length }
+              : {}),
+          };
+
+          onUpdatePhone((prev) => {
+            const nextReleases = [
+              finalizedRelease,
+              ...(prev.musicReleases || []),
+            ].slice(0, 45);
+
+            // Optional Insta PR Promo Post
+            let nextPosts = prev.posts || [];
+            if (selectedPlatforms.includes('insta')) {
+              const epTrackPromo =
+                normalizedTracks && normalizedTracks.length > 0
+                  ? `\n\nTracklist (${normalizedTracks.length} bài):\n${normalizedTracks
+                      .slice(0, 8)
+                      .map(
+                        (tr) =>
+                          `${String(tr.trackNumber).padStart(2, '0')}. ${tr.title}${tr.featuredArtist ? ` (feat. ${tr.featuredArtist})` : ''}`,
+                      )
+                      .join('\n')}`
+                  : '';
+              const quoteExcerpt =
+                !epTrackPromo && focusText
+                  ? `\n\n"${focusText.split(/\r?\n/).slice(0, 2).join(' / ')}"`
+                  : '';
+              const platformListText = selectedPlatforms
+                .filter((p) => p !== 'insta')
+                .map((p) =>
+                  p === 'spotify'
+                    ? 'Spotify'
+                    : p === 'youtube'
+                      ? 'YouTube'
+                      : 'Charts',
+                )
+                .join(' · ');
+              const promoPost: ShowbizPhonePost = {
+                id: `sb_post_dist_${now}`,
+                authorId: 'mc',
+                authorName: mc.name,
+                authorHandle: mc.handle,
+                authorAvatarData: mc.avatarData,
+                authorRole: mc.role || 'Nghệ sĩ',
+                authorType: 'artist',
+                verified:
+                  fame.youtubeSubscribers >= 100_000 ||
+                  fame.instaFollowers >= 250_000,
+                isMc: true,
+                isDrama: false,
+                content: `🎧 "${finalizedRelease.title}" (${RELEASE_TYPE_LABELS[releaseType]}${normalizedTracks && normalizedTracks.length > 0 ? ` · ${normalizedTracks.length} track` : ''} · ${finalizedRelease.genre}) đã chính thức phát hành trên ${platformListText || 'các nền tảng số'} qua ${finalizedRelease.distributorName}!${epTrackPromo}${quoteExcerpt}`,
+                ...(coverAvatarData ? { imageData: coverAvatarData } : {}),
+                locationTag: regionMeta.hubs[0] || regionMeta.shortLabel,
+                hashtags: [
+                  '#NewMusic',
+                  ...(normalizedTracks && normalizedTracks.length > 0
+                    ? ['#NewEP']
+                    : []),
+                  `#${cleanTitle.replace(/[^a-zA-Z0-9]/g, '').slice(0, 18) || 'Release'}`,
+                ],
+                likes: Math.max(12, Math.round(reactRes.deltaLikes * 0.45)),
+                shares: Math.max(2, Math.round(reactRes.deltaShares * 0.4)),
+                comments: [],
+                createdAt: now,
+              };
+              nextPosts = [promoPost, ...nextPosts].slice(0, 60);
+            }
+
+            const phoneWithReleases: ShowbizPhoneState = {
+              ...prev,
+              activeRegion,
+              musicReleases: nextReleases,
+              posts: nextPosts,
+              distributionHistory: [
+                distRecord,
+                ...(prev.distributionHistory || []),
+              ].slice(0, 30),
+            };
+
+            const syncedYt = syncYoutubeSubLeaderboard(state, phoneWithReleases, {
+              youtubeDelta: selectedPlatforms.includes('youtube')
+                ? reactRes.deltaYoutubeSubs
+                : 0,
+              instaDelta: reactRes.deltaInstaFollowers,
+              spotifyDelta: spotifyMonthlyDelta,
+            });
+
+            const phoneWithStats: ShowbizPhoneState = {
+              ...phoneWithReleases,
+              creatorStats: syncedYt.creatorStats,
+              youtubeSubLeaderboard: syncedYt.leaderboard,
+              lastYoutubeBoardUpdatedAt: syncedYt.updatedAt,
+            };
+
+            const nextSpotifyCharts = buildRegionSpotifyCharts(
+              state,
+              phoneWithStats,
+            );
+
+            // Sync Economy: add Royalty payout + Catalog item + refresh 1-100 charts (anti-privilege)
+            let nextEconomy = ensureShowbizEconomyState(state, phoneWithStats);
+            const catalogValueUsd = Math.max(
+              500,
+              Math.round(estRoyaltyUsd * 18 + spotifyInitialStreams * 0.04),
+            );
+            nextEconomy = {
+              ...nextEconomy,
+              personalBalanceUsd:
+                nextEconomy.personalBalanceUsd + estRoyaltyUsd,
+              equipmentCatalog: [
+                {
+                  id: `sb_eq_master_${finalizedRelease.id}`,
+                  name: `Master Bản quyền: "${finalizedRelease.title}"`,
+                  category: 'catalog' as const,
+                  estimatedValueUsd: catalogValueUsd,
+                  note: `Phân phối qua ${finalizedRelease.distributorName} (${selectedPlatforms.join(', ')})`,
+                },
+                ...(nextEconomy.equipmentCatalog || []),
+              ].slice(0, 40),
+              transactions: [
+                {
+                  id: `sb_tx_roy_${now}`,
+                  account: 'personal' as const,
+                  type: 'income' as const,
+                  amountUsd: estRoyaltyUsd,
+                  title: `Royalty phát hành "${finalizedRelease.title}"`,
+                  note: `${finalizedRelease.distributorName || 'Distributor'} · ${clockLabel}`,
+                  createdAt: now,
+                },
+                ...(nextEconomy.transactions || []),
+              ].slice(0, 60),
+            };
+
+            if (selectedPlatforms.includes('billboard')) {
+              nextEconomy = refreshShowbizChartsAndMarket(
+                state,
+                { ...phoneWithStats, economy: nextEconomy },
+                'charts',
+              );
+            }
+
+            return {
+              ...phoneWithStats,
+              spotifyCharts: nextSpotifyCharts,
+              lastSpotifyUpdatedAt: Date.now(),
+              economy: nextEconomy,
+            };
+          });
+
+          setTitle('');
+          setDescription('');
+          setLyrics('');
+          setLyricBarFocusText('');
+          setLyricBarPresetId('hook_4');
+          setCoverAvatarData(undefined);
+          setCoverPrompt('');
+          if (isEpMode) {
+            const freshTracks = createInitialEpTrackDrafts();
+            setEpTracks(freshTracks);
+            setExpandedTrackId(freshTracks[0].id);
+          }
+
+          onShowBanner?.(
+            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(spotifyInitialStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
+            'info',
+          );
+        } finally {
+          setDistributing(false);
+        }
+      };
+
+      const handleBridgeDistRecord = (rec: ShowbizDistributionRecord) => {
+        const rel = (phone.musicReleases || []).find(
+          (r) => r.id === rec.releaseId,
+        );
+        const trackListLine =
+          rel?.tracks && rel.tracks.length > 0
+            ? `\nTracklist (${rel.tracks.length} bài): ${rel.tracks
+                .slice(0, 8)
+                .map((t) => `#${t.trackNumber} ${t.title}`)
+                .join(' · ')}.`
+            : '';
+        onBridgeToStory(
+          `[Phân phối nhạc đa nền tảng — ${rec.distributorName}]\n${mc.name} vừa chính thức phát hành "${rec.title}"${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.${trackListLine}${rel ? ` Ghi nhận ban đầu: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify.` : ''} Hãy tiếp diễn mạch truyện theo đúng tầm danh tiếng hiện tại của ${mc.name}.`,
+          { autoSend: true },
+        );
+      };
+
+      return (
+        <div className="space-y-3">
+          <input
+            ref={coverInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void handlePickCover(file);
+            }}
+          />
+
+          {/* Distributor Header */}
+          <div className="rounded-2xl border border-indigo-400/20 bg-gradient-to-br from-[#161936] via-[#101829] to-[#111b2c] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-white shadow-sm">
+                  <Rocket className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="truncate text-sm font-extrabold text-white">
+                      Phân phối nhạc · Multi-DSP
+                    </h3>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 ring-1 ring-indigo-400/30">
+                      <Globe2 className="h-2.5 w-2.5" />
+                      {regionMeta.shortLabel}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-300 tabular-nums">
+                    Phát hành 1 lần đồng bộ YouTube · Spotify · BXH · Ngân hàng · Tổng Royalty:{' '}
+                    <strong className="text-emerald-300">
+                      {formatUsdStandard(totalRoyalties)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              {onOpenSpotify && (
+                <button
+                  type="button"
+                  onClick={onOpenSpotify}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/30 whitespace-nowrap"
+                >
+                  <Headphones className="h-3.5 w-3.5" />
+                  <span>Mở Spotify</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Release Builder Form */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#101829] p-3.5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Tên sản phẩm / Ca khúc
+                </span>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  maxLength={110}
+                  placeholder="VD: Sunset Blvd Midnight, Pacific Gold..."
+                  className="min-h-[40px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Định dạng phát hành
+                </span>
+                <select
+                  value={releaseType}
+                  onChange={(e) =>
+                    setReleaseType(e.target.value as ShowbizMusicReleaseType)
+                  }
+                  className="min-h-[40px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                >
+                  {(
+                    Object.entries(RELEASE_TYPE_LABELS) as Array<
+                      [ShowbizMusicReleaseType, string]
+                    >
+                  ).map(([val, lbl]) => (
+                    <option key={val} value={val}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {/* Distributor / Label & Genre */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Đơn vị phân phối / Hãng đĩa
+                </span>
+                <input
+                  type="text"
+                  value={distributor}
+                  onChange={(e) => setDistributor(e.target.value)}
+                  maxLength={60}
+                  placeholder="DistroKid / AWAL / Independent..."
+                  className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {DISTRIBUTOR_PRESETS.slice(0, 4).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDistributor(d)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${
+                        distributor === d
+                          ? 'bg-indigo-500/25 text-indigo-100 ring-indigo-400/45'
+                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.07] hover:text-slate-200'
+                      }`}
+                    >
+                      {d.split(' ')[0]}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Thể loại âm nhạc
+                </span>
+                <input
+                  type="text"
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  maxLength={48}
+                  className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {GENRE_PRESETS.slice(0, 3).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setGenre(g)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${
+                        genre === g
+                          ? 'bg-fuchsia-500/25 text-fuchsia-100 ring-fuchsia-400/45'
+                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.07] hover:text-slate-200'
+                      }`}
+                    >
+                      {g.split(' / ')[0]}
+                    </button>
+                  ))}
+                </div>
+              </label>
+            </div>
+
+            {/* Platform Target Toggles */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-300">
+                Chọn nền tảng phân phối đồng thời:
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    {
+                      id: 'spotify' as const,
+                      label: 'Spotify (Streams & Charts)',
+                      icon: Headphones,
+                      accent: 'emerald',
+                    },
+                    {
+                      id: 'youtube' as const,
+                      label: 'ShowbizTube / YouTube',
+                      icon: Play,
+                      accent: 'rose',
+                    },
+                    {
+                      id: 'billboard' as const,
+                      label: 'Đồng bộ BXH Billboard / KV',
+                      icon: TrendingUp,
+                      accent: 'sky',
+                    },
+                    {
+                      id: 'insta' as const,
+                      label: 'Đăng bài PR lên MXH Insta',
+                      icon: Megaphone,
+                      accent: 'fuchsia',
+                    },
+                  ] as const
+                ).map((pl) => {
+                  const Icon = pl.icon;
+                  const active = platforms[pl.id];
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => togglePlatform(pl.id)}
+                      className={`flex min-h-[40px] items-center gap-2 rounded-xl px-2.5 text-left text-[11px] font-semibold ring-1 ring-inset transition-colors ${
+                        active
+                          ? 'bg-indigo-500/22 text-white ring-indigo-400/45'
+                          : 'bg-[#090f1d] text-slate-400 ring-white/[0.08] hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{pl.label}</span>
+                      {active && (
+                        <CheckCircle2 className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Concept chung */}
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-300">
+                {isEpMode
+                  ? 'Concept chung của EP / Mini Album (các track kế thừa nếu để trống)'
+                  : 'Concept / Thông cáo báo chí ngắn'}
+              </span>
+              <textarea
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                maxLength={600}
+                placeholder={
+                  isEpMode
+                    ? 'Chủ đề xuyên suốt EP, câu chuyện âm nhạc, nhà sản xuất chính...'
+                    : 'Bối cảnh thu âm, thông điệp, producer đồng hành...'
+                }
+                className="w-full rounded-xl bg-[#090f1d] p-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+              />
+            </label>
+
+            {/* Single / MV / Demo / Live: Form gọn cho 1 bài */}
+            {!isEpMode ? (
+              <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0a1120] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                    <FileText className="h-3.5 w-3.5 text-indigo-300" />
+                    <span>Full Lyrics &amp; Preset 4 Bar nghe thử</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Cộng đồng phản hồi đúng lời
+                  </span>
+                </div>
+                <textarea
+                  rows={5}
+                  value={lyrics}
+                  onChange={(e) => setLyrics(e.target.value)}
+                  maxLength={5000}
+                  placeholder="Dán toàn bộ lời bài hát (Full Lyrics) để bình luận & báo chí trích dẫn đúng câu hát..."
+                  className="w-full rounded-xl bg-[#070c17] p-2.5 font-mono text-[11.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {SHOWBIZ_LYRIC_BAR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setLyricBarPresetId(preset.id);
+                        setLyricBarFocusText('');
+                      }}
+                      className={`min-h-[28px] rounded-lg px-2 text-[10.5px] font-semibold ring-1 ring-inset ${
+                        lyricBarPresetId === preset.id
+                          ? 'bg-indigo-500/28 text-indigo-100 ring-indigo-400/45'
+                          : 'bg-white/[0.04] text-slate-300 ring-white/[0.08]'
+                      }`}
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  ))}
+                </div>
+                {fourBarBlocks.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {fourBarBlocks.slice(0, 6).map((blk) => (
+                      <button
+                        key={blk.index}
+                        type="button"
+                        onClick={() => {
+                          setLyricBarPresetId(blk.presetId);
+                          setLyricBarFocusText(blk.text);
+                        }}
+                        className={`rounded-lg px-2 py-1 text-[10px] font-semibold ring-1 ring-inset ${
+                          activeFourBarText === blk.text
+                            ? 'bg-emerald-500/24 text-emerald-100 ring-emerald-400/45'
+                            : 'bg-white/[0.04] text-slate-400 ring-white/[0.07]'
+                        }`}
+                      >
+                        {blk.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {activeFourBarText && (
+                  <pre className="whitespace-pre-wrap rounded-lg bg-indigo-500/10 p-2 font-sans text-[11px] leading-relaxed text-indigo-100 ring-1 ring-indigo-400/25">
+                    {activeFourBarText}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              /* EP / Mini Album: Chế độ Tracklist đa bài với Lyric & 4-Bar riêng từng track */
+              <div className="space-y-2.5 rounded-xl border border-indigo-400/25 bg-[#0a1120] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-100">
+                      <ListMusic className="h-4 w-4 text-indigo-300" />
+                      <span>
+                        Tracklist EP / Mini Album ({epTracks.length} bài)
+                      </span>
+                    </span>
+                    <p className="mt-0.5 text-[10.5px] text-slate-400">
+                      Mỗi track có Lyric, Preset 4 Bar và Concept riêng — đồng bộ đầy đủ khi phát hành.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddEpTrack}
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-indigo-500/25 px-2.5 text-[11px] font-bold text-indigo-100 ring-1 ring-inset ring-indigo-400/40 hover:bg-indigo-500/35 whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Thêm bài</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {epTracks.map((tr, idx) => {
+                    const isExpanded = activeExpandedTrackId === tr.id;
+                    const trBlocks = sliceLyricsIntoFourBarBlocks(tr.lyrics);
+                    const trActiveFocus =
+                      tr.lyricBarFocusText.trim() ||
+                      resolveActiveFourBarFocus(tr.lyrics, tr.lyricBarPresetId);
+                    const numLabel = String(idx + 1).padStart(2, '0');
+                    const hasLyric = tr.lyrics.trim().length > 0;
+                    return (
+                      <div
+                        key={tr.id}
+                        className={`overflow-hidden rounded-xl border transition-colors ${
+                          isExpanded
+                            ? 'border-indigo-400/40 bg-[#0d1629]'
+                            : 'border-white/[0.08] bg-[#080e1c]'
+                        }`}
+                      >
+                        {/* Track Header Row */}
+                        <div className="flex items-center gap-1.5 px-2.5 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTrackId(isExpanded ? '' : tr.id)
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <span className="flex h-6 w-7 shrink-0 items-center justify-center rounded-md bg-indigo-500/20 text-[10.5px] font-extrabold text-indigo-200 tabular-nums ring-1 ring-indigo-400/30">
+                              #{numLabel}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-bold text-slate-100">
+                                {tr.title.trim() || `Ca khúc #${numLabel} (chưa đặt tên)`}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                                {tr.featuredArtist.trim() && (
+                                  <span className="text-fuchsia-300">
+                                    feat. {tr.featuredArtist.trim()}
+                                  </span>
+                                )}
+                                <span
+                                  className={
+                                    hasLyric
+                                      ? 'text-emerald-300'
+                                      : 'text-slate-500'
+                                  }
+                                >
+                                  {hasLyric
+                                    ? `Đã có lyric (${tr.lyrics.trim().split(/\r?\n/).filter(Boolean).length} dòng)`
+                                    : 'Chưa có lyric'}
+                                </span>
+                                {tr.description.trim() && (
+                                  <span className="text-sky-300">
+                                    · Concept riêng
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {isExpanded ? (
+                              <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                            )}
+                          </button>
+
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveEpTrack(idx, -1)}
+                              title="Đưa lên trên"
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === epTracks.length - 1}
+                              onClick={() => handleMoveEpTrack(idx, 1)}
+                              title="Đưa xuống dưới"
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={epTracks.length <= 1}
+                              onClick={() => handleRemoveEpTrack(tr.id)}
+                              title="Xóa bài này"
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-rose-300/80 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Expanded Per-Track Editor */}
+                        {isExpanded && (
+                          <div className="space-y-2 border-t border-white/[0.06] px-2.5 py-2.5">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <input
+                                type="text"
+                                value={tr.title}
+                                onChange={(e) =>
+                                  handleUpdateEpTrack(tr.id, {
+                                    title: e.target.value,
+                                  })
+                                }
+                                maxLength={96}
+                                placeholder={`Tên Track #${numLabel}...`}
+                                className="min-h-[36px] w-full rounded-lg bg-[#070c17] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                              />
+                              <input
+                                type="text"
+                                value={tr.featuredArtist}
+                                onChange={(e) =>
+                                  handleUpdateEpTrack(tr.id, {
+                                    featuredArtist: e.target.value,
+                                  })
+                                }
+                                maxLength={64}
+                                placeholder="Feat. nghệ sĩ (tuỳ chọn)..."
+                                className="min-h-[36px] w-full rounded-lg bg-[#070c17] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                              />
+                            </div>
+
+                            <input
+                              type="text"
+                              value={tr.description}
+                              onChange={(e) =>
+                                handleUpdateEpTrack(tr.id, {
+                                  description: e.target.value,
+                                })
+                              }
+                              maxLength={280}
+                              placeholder="Mô tả / Concept riêng cho track (để trống sẽ dùng chung concept EP)..."
+                              className="min-h-[34px] w-full rounded-lg bg-[#070c17] px-2.5 text-[11.5px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-indigo-400/50"
+                            />
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10.5px] font-semibold text-slate-300">
+                                <span className="inline-flex items-center gap-1">
+                                  <FileText className="h-3 w-3 text-indigo-300" />
+                                  <span>Lyric &amp; 4 Bar · Track #{numLabel}</span>
+                                </span>
+                                <span className="text-[10px] text-slate-500">
+                                  NPC &amp; fan trích dẫn đúng từng bài
+                                </span>
+                              </div>
+                              <textarea
+                                rows={4}
+                                value={tr.lyrics}
+                                onChange={(e) =>
+                                  handleUpdateEpTrack(tr.id, {
+                                    lyrics: e.target.value,
+                                  })
+                                }
+                                maxLength={5000}
+                                placeholder={`Dán Full Lyrics cho Track #${numLabel}...`}
+                                className="w-full rounded-lg bg-[#070c17] p-2 font-mono text-[11px] leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-indigo-400/50"
+                              />
+
+                              {/* Per-track 4-Bar Preset buttons */}
+                              <div className="flex flex-wrap gap-1">
+                                {SHOWBIZ_LYRIC_BAR_PRESETS.map((preset) => (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateEpTrack(tr.id, {
+                                        lyricBarPresetId: preset.id,
+                                        lyricBarFocusText: '',
+                                      })
+                                    }
+                                    className={`min-h-[26px] rounded-md px-2 text-[10px] font-semibold ring-1 ring-inset ${
+                                      tr.lyricBarPresetId === preset.id
+                                        ? 'bg-indigo-500/28 text-indigo-100 ring-indigo-400/45'
+                                        : 'bg-white/[0.04] text-slate-300 ring-white/[0.08]'
+                                    }`}
+                                  >
+                                    {preset.shortLabel}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {trBlocks.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {trBlocks.slice(0, 6).map((blk) => (
+                                    <button
+                                      key={blk.index}
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateEpTrack(tr.id, {
+                                          lyricBarPresetId: blk.presetId,
+                                          lyricBarFocusText: blk.text,
+                                        })
+                                      }
+                                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                                        trActiveFocus === blk.text
+                                          ? 'bg-emerald-500/24 text-emerald-100 ring-emerald-400/45'
+                                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.07]'
+                                      }`}
+                                    >
+                                      {blk.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {trActiveFocus && (
+                                <pre className="whitespace-pre-wrap rounded-lg bg-indigo-500/10 p-2 font-sans text-[10.5px] leading-relaxed text-indigo-100 ring-1 ring-indigo-400/25">
+                                  {trActiveFocus}
+                                </pre>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Cover Art */}
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-[#0a1120] p-2.5">
+              <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/15">
+                {coverAvatarData ? (
+                  <>
+                    <img
+                      src={coverAvatarData}
+                      alt="Cover"
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCoverAvatarData(undefined)}
+                      className="absolute top-0.5 right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-rose-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </>
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-indigo-600/80 to-fuchsia-600/80 text-white">
+                    <Disc3 className="h-6 w-6" />
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={uploadingCover}
+                  onClick={() => coverInputRef.current?.click()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-white/[0.07] px-2.5 text-[11px] font-semibold text-slate-100 ring-1 ring-white/[0.1] hover:bg-white/[0.12]"
+                >
+                  {uploadingCover ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ImagePlus className="h-3.5 w-3.5 text-sky-300" />
+                  )}
+                  <span>Chọn ảnh bìa</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={generatingCover}
+                  onClick={() => void handleGenCover()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-fuchsia-500/20 px-2.5 text-[11px] font-semibold text-fuchsia-100 ring-1 ring-fuchsia-400/35 hover:bg-fuchsia-500/30"
+                >
+                  {generatingCover ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>{canGenImages ? 'AI tạo bìa' : 'AI viết prompt bìa'}</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleDistributeNow()}
+              disabled={distributing || !title.trim()}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-fuchsia-600 to-emerald-600 px-4 text-xs font-extrabold text-white shadow-lg transition-all hover:brightness-110 disabled:opacity-45"
+            >
+              {distributing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Rocket className="h-4 w-4" />
+              )}
+              <span>
+                {distributing
+                  ? 'Đang phân phối đa nền tảng & đồng bộ dữ liệu...'
+                  : 'Phân phối ngay lên tất cả nền tảng đã chọn'}
+              </span>
+            </button>
+          </div>
+
+          {/* Distribution History */}
+          {history.length > 0 && (
+            <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#101829] p-3">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Radio className="h-3.5 w-3.5 text-indigo-300" />
+                  <span>Lịch sử phân phối ({history.length})</span>
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-300 tabular-nums">
+                  {formatUsdStandard(totalRoyalties)}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {history.slice(0, 10).map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#090f1d] px-3 py-2 ring-1 ring-white/[0.06]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-white">
+                          {rec.title}
+                        </span>
+                        {rec.trackCount && rec.trackCount > 1 && (
+                          <span className="shrink-0 rounded bg-indigo-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-200 ring-1 ring-indigo-400/35">
+                            EP · {rec.trackCount} bài
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-slate-400">
+                        <span>{rec.distributorName}</span>
+                        <span>·</span>
+                        <span>{rec.platforms.join(', ')}</span>
+                        <span>·</span>
+                        <span className="text-emerald-300 tabular-nums">
+                          +{formatUsdStandard(rec.estimatedRoyaltyUsd)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleBridgeDistRecord(rec)}
+                      className="shrink-0 rounded-lg bg-sky-500/18 px-2.5 py-1.5 text-[10.5px] font-semibold text-sky-100 ring-1 ring-sky-400/35 hover:bg-sky-500/28 whitespace-nowrap"
+                    >
+                      Vào truyện
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    },
+  );
+ShowbizDistributorApp.displayName = 'ShowbizDistributorApp';
