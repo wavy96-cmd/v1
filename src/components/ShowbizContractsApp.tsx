@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   Building2,
   CalendarDays,
   Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
+  Copy,
   FileSignature,
   Handshake,
   History,
@@ -43,6 +46,7 @@ import {
   buildContractStoryBridgePrompt,
   buildDeliverableStoryPrompt,
   buildEventMilestoneStoryPrompt,
+  buildManagerAvailabilityReport,
   cancelShowbizContract,
   collectManagerCandidates,
   completeContractDeliverable,
@@ -52,6 +56,7 @@ import {
   createCustomShowbizContract,
   declineShowbizContract,
   declineShowbizEventInvitation,
+  detectMainContractConflicts,
   estimateDeliverableDurationMinutes,
   evaluateContractMarketLeverage,
   formatDurationMinutesVi,
@@ -137,6 +142,7 @@ function getManagerSourceLabel(
 
 interface ContractCardItemProps {
   item: ShowbizContractItem;
+  economy: ShowbizEconomyState;
   companyFounded: boolean;
   onSign: (contract: ShowbizContractItem) => void;
   onNegotiate: (contract: ShowbizContractItem, customNote?: string) => void;
@@ -155,6 +161,7 @@ interface ContractCardItemProps {
 const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
   ({
     item,
+    economy,
     companyFounded,
     onSign,
     onNegotiate,
@@ -166,6 +173,10 @@ const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
     const isOffer = item.status === 'offer' || item.status === 'negotiating';
     const isActive = item.status === 'active';
     const isCompleted = item.status === 'completed';
+    const conflictInfo = useMemo(
+      () => (isOffer ? detectMainContractConflicts(economy, item) : null),
+      [isOffer, economy, item],
+    );
     const currentRound = Math.max(item.negotiationRounds || 0, item.currentRound || 0);
     const negMessages = item.negotiationMessages || [];
     const latestTerms = item.latestOfferTerms;
@@ -239,6 +250,49 @@ const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
             </div>
           </div>
         </div>
+
+        {/* Active Music Contracts / Projects Conflict Callout for Offers */}
+        {isOffer && conflictInfo && (
+          <div
+            className={`rounded-xl px-2.5 py-2 ring-1 ring-inset ${
+              conflictInfo.conflictLevel === 'high'
+                ? 'bg-rose-500/12 ring-rose-400/35'
+                : conflictInfo.conflictLevel === 'moderate'
+                  ? 'bg-amber-500/10 ring-amber-400/30'
+                  : 'bg-emerald-500/10 ring-emerald-400/25'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+              <AlertTriangle
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  conflictInfo.conflictLevel === 'high'
+                    ? 'text-rose-300'
+                    : conflictInfo.conflictLevel === 'moderate'
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
+                }`}
+              />
+              <span
+                className={
+                  conflictInfo.conflictLevel === 'high'
+                    ? 'text-rose-200'
+                    : conflictInfo.conflictLevel === 'moderate'
+                      ? 'text-amber-200'
+                      : 'text-emerald-200'
+                }
+              >
+                Đối chiếu lịch nhạc đang vướng: {conflictInfo.conflictHeadline}
+              </span>
+            </div>
+            {conflictInfo.conflictDetails.length > 0 && (
+              <ul className="mt-1 space-y-0.5 pl-4 text-[10px] leading-snug text-slate-200 list-disc">
+                {conflictInfo.conflictDetails.slice(0, 4).map((line, idx) => (
+                  <li key={idx}>{line}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* Manager relay message */}
         <div className="rounded-xl bg-[#0a101e] px-2.5 py-2 ring-1 ring-inset ring-white/[0.06]">
@@ -566,8 +620,56 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
     const partnerFilterDrag = useHorizontalDragScroll(partnerFilterRef);
     const [aiLoading, setAiLoading] = useState(false);
 
-    // Manager editor drawer
+    // Manager editor drawer & auto-generated availability report
     const [managerEditOpen, setManagerEditOpen] = useState(false);
+    const [managerReportOpen, setManagerReportOpen] = useState(false);
+    const [copiedManagerReport, setCopiedManagerReport] = useState(false);
+    const managerReport = useMemo(
+      () => buildManagerAvailabilityReport(state, phone, economy),
+      [state, phone, economy],
+    );
+    const handleCopyManagerReport = useCallback(() => {
+      const text = managerReport.text;
+      const done = () => {
+        setCopiedManagerReport(true);
+        onShowBanner?.('Đã copy báo cáo lịch trống gửi Quản lý!', 'info');
+        window.setTimeout(() => setCopiedManagerReport(false), 2200);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(done)
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              done();
+            } catch {
+              onShowBanner?.('Không thể copy tự động — bạn có thể bôi đen đoạn báo cáo để copy.', 'err');
+            }
+          });
+      } else {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          done();
+        } catch {
+          onShowBanner?.('Không thể copy tự động — bạn có thể bôi đen đoạn báo cáo để copy.', 'err');
+        }
+      }
+    }, [managerReport.text, onShowBanner]);
     const [managerNameDraft, setManagerNameDraft] = useState(manager.name);
     const [managerRoleDraft, setManagerRoleDraft] = useState(manager.roleTitle);
     const [managerAgencyDraft, setManagerAgencyDraft] = useState(
@@ -1230,15 +1332,76 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
                     <span>Đối tác liên hệ quản lý trước rồi báo lại {mc.name}</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenManagerEdit}
-                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] whitespace-nowrap"
-                >
-                  <Pencil className="h-3 w-3 shrink-0" />
-                  <span>Đổi quản lý</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setManagerReportOpen((v) => !v)}
+                    className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                      managerReportOpen
+                        ? 'bg-emerald-500/25 text-emerald-100 ring-emerald-400/45'
+                        : 'bg-sky-500/18 text-sky-100 ring-sky-400/35 hover:bg-sky-500/28'
+                    }`}
+                  >
+                    <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                    <span>Báo lại Quản lý</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenManagerEdit}
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] whitespace-nowrap"
+                  >
+                    <Pencil className="h-3 w-3 shrink-0" />
+                    <span>Đổi quản lý</span>
+                  </button>
+                </div>
               </div>
+
+              {/* AUTO-GENERATED "BÁO LẠI QUẢN LÝ" SCHEDULE & CONFLICT REPORT CARD */}
+              {managerReportOpen && (
+                <div className="space-y-2 rounded-xl border border-emerald-400/30 bg-[#091322] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[12px] font-bold text-emerald-200">
+                        <ClipboardList className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                        <span>Báo lại Quản lý · Tổng hợp lịch vướng &amp; lịch trống</span>
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] text-slate-400">
+                        Tự động cập nhật từ state · {managerReport.freeSlotsLabel}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCopyManagerReport}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-emerald-500/25 px-2.5 text-[11px] font-bold text-emerald-100 ring-1 ring-inset ring-emerald-400/45 hover:bg-emerald-500/35"
+                      >
+                        {copiedManagerReport ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedManagerReport ? 'Đã copy báo cáo' : 'Copy báo cáo'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onBridgeToStory(
+                            `[Báo lịch trống cho Quản lý ${managerReport.managerName}]\n${mc.name} gửi báo cáo lịch trình và các hợp đồng âm nhạc đang vướng cho quản lý ${managerReport.managerName}:\n\n${managerReport.text}\n\nHãy để ${managerReport.managerName} tiếp nhận báo cáo này và trao đổi kế hoạch nhận kèo tiếp theo trong truyện.`,
+                            { autoSend: true },
+                          );
+                        }}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/30"
+                      >
+                        <MessageSquareText className="h-3.5 w-3.5" />
+                        <span>Gửi vào truyện</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-xl bg-black/40 p-2.5 font-sans text-[11px] leading-relaxed text-slate-200 ring-1 ring-inset ring-white/[0.08]">
+                    {managerReport.text}
+                  </pre>
+                </div>
+              )}
 
               {/* Inline Manager Editor */}
               {managerEditOpen && (
@@ -1602,6 +1765,7 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
                   <ContractCardItem
                     key={item.id}
                     item={item}
+                    economy={economy}
                     companyFounded={Boolean(economy.companyFounded)}
                     onSign={handleSign}
                     onNegotiate={handleNegotiate}

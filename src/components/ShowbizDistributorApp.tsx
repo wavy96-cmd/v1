@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Disc3,
+  FileAudio,
   FileText,
   Globe2,
   Headphones,
@@ -16,6 +17,7 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Rocket,
   Sparkles,
   Trash2,
@@ -32,12 +34,14 @@ import type {
   ShowbizPhonePost,
   ShowbizPhoneState,
   ShowbizReleaseTrackItem,
+  ShowbizStudioWavFile,
 } from '../types/ark';
 import { hasImageGeneratorConfigured } from '../types/ark';
 import { formatCompactCountDot, formatUsdStandard } from '../utils/currencyFormat';
 import {
   ensureShowbizEconomyState,
   refreshShowbizChartsAndMarket,
+  updateShowbizStudioWavFile,
 } from '../utils/showbizEconomy';
 import {
   composeAndGenerateMusicCoverWithAi,
@@ -56,10 +60,13 @@ import {
   SHOWBIZ_LYRIC_BAR_PRESETS,
   sliceLyricsIntoFourBarBlocks,
 } from '../utils/showbizRegionEngine';
+import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
 
 interface ShowbizDistributorAppProps {
   state: ArkState;
   phone: ShowbizPhoneState;
+  preselectedWavId?: string | null;
+  onClearPreselectedWav?: () => void;
   onUpdatePhone: (
     updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
   ) => void;
@@ -128,6 +135,8 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
     ({
       state,
       phone,
+      preselectedWavId,
+      onClearPreselectedWav,
       onUpdatePhone,
       onBridgeToStory,
       onOpenSpotify,
@@ -209,6 +218,72 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
       const [uploadingCover, setUploadingCover] = useState(false);
       const [generatingCover, setGeneratingCover] = useState(false);
       const [distributing, setDistributing] = useState(false);
+      const [syncingEco, setSyncingEco] = useState(false);
+      const [selectedWavId, setSelectedWavId] = useState<string>('');
+
+      const studioWavFiles = useMemo(
+        () => phone.economy?.studioWavFiles || [],
+        [phone.economy?.studioWavFiles],
+      );
+      const selectedWav: ShowbizStudioWavFile | undefined = useMemo(
+        () => studioWavFiles.find((w) => w.id === selectedWavId),
+        [studioWavFiles, selectedWavId],
+      );
+
+      const handleSelectStudioWav = (wavId: string) => {
+        setSelectedWavId(wavId);
+        const wav = studioWavFiles.find((w) => w.id === wavId);
+        if (!wav) return;
+        setTitle(wav.title);
+        if (wav.genre) setGenre(wav.genre);
+        if (wav.lyrics) {
+          setLyrics(wav.lyrics);
+          setLyricBarFocusText('');
+        }
+        if (wav.arrangementNote && !description.trim()) {
+          setDescription(
+            `File master ${wav.fileName} (${wav.audioQualityScore}/100 điểm âm thanh · ${wav.arrangementNote})`,
+          );
+        } else if (!description.trim()) {
+          setDescription(
+            `Bản thu ${wav.fileName} từ ${wav.studioNameSnapshot || 'Phòng thu Studio'} (${wav.audioQualityScore}/100 điểm âm thanh · ${wav.durationLabel}).`,
+          );
+        }
+        if (releaseType === 'ep') setReleaseType('single');
+        onShowBanner?.(
+          `Đã gán file ${wav.fileName} (${wav.audioQualityScore}/100 điểm) kèm full lyric từ Phòng thu Studio.`,
+          'info',
+        );
+      };
+
+      useEffect(() => {
+        if (!preselectedWavId) return;
+        const wav = studioWavFiles.find((w) => w.id === preselectedWavId);
+        if (wav) {
+          handleSelectStudioWav(wav.id);
+        }
+        onClearPreselectedWav?.();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [preselectedWavId]);
+
+      const handleSyncEcosystem = () => {
+        if (syncingEco) return;
+        setSyncingEco(true);
+        try {
+          let summaryText = '';
+          onUpdatePhone((prev) => {
+            const res = syncShowbizEcosystemFull(state, prev, {
+              refreshCharts: true,
+              reason: 'distro_sync',
+            });
+            summaryText = res.summary;
+            return res.nextPhone;
+          });
+          onShowBanner?.(`Đồng bộ 1 lượt xong: ${summaryText}`, 'info');
+        } finally {
+          setSyncingEco(false);
+        }
+      };
 
       const coverInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -470,27 +545,50 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             ? Math.max(12, Math.round(spotifyInitialStreams * 0.18))
             : 0;
 
-          // Doanh thu royalty ước tính thực tế (~$0.0038 / stream Spotify + ~$0.0018 / view YouTube)
+          const wavQualityMult = selectedWav
+            ? selectedWav.audioQualityScore >= 88
+              ? 1.28
+              : selectedWav.audioQualityScore >= 76
+                ? 1.15
+                : 1.05
+            : 1;
+          const boostedSpotifyStreams = Math.round(
+            spotifyInitialStreams * wavQualityMult,
+          );
+          const boostedDailyStreams = Math.round(
+            spotifyDailyStreams * wavQualityMult,
+          );
+          const boostedViews = Math.round(reactRes.deltaViews * wavQualityMult);
+
+          // Doanh thu royalty ước tính thực tế (~$0.0042 / stream Spotify + ~$0.0024 / view YouTube)
           const estRoyaltyUsd = Math.max(
-            2,
+            5,
             Math.round(
-              spotifyInitialStreams * 0.0038 + reactRes.deltaViews * 0.0018,
+              boostedSpotifyStreams * 0.0042 + boostedViews * 0.0024,
             ),
           );
 
           const finalizedRelease: ShowbizMusicRelease = {
             ...draftRelease,
             viewsCount: selectedPlatforms.includes('youtube')
-              ? reactRes.deltaViews
-              : Math.round(reactRes.deltaViews * 0.35),
+              ? boostedViews
+              : Math.round(boostedViews * 0.35),
             likesCount: reactRes.deltaLikes,
             sharesCount: reactRes.deltaShares,
             trendingRank: reactRes.trendingRank,
             fanBuzzSummary: reactRes.fanBuzzSummary,
             comments: reactRes.newComments,
-            spotifyStreams: spotifyInitialStreams,
-            spotifyDailyStreams,
+            spotifyStreams: boostedSpotifyStreams,
+            spotifyDailyStreams: boostedDailyStreams,
             royaltyEarnedUsd: estRoyaltyUsd,
+            royaltyPaidUsd: estRoyaltyUsd,
+            ...(selectedWav
+              ? {
+                  sourceWavId: selectedWav.id,
+                  sourceWavFileName: selectedWav.fileName,
+                  audioQualityScore: selectedWav.audioQualityScore,
+                }
+              : {}),
             lastRefreshedAt: Date.now(),
           };
 
@@ -508,6 +606,12 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             ...(coverAvatarData ? { coverAvatarData } : {}),
             ...(normalizedTracks && normalizedTracks.length > 0
               ? { trackCount: normalizedTracks.length }
+              : {}),
+            ...(selectedWav
+              ? {
+                  sourceWavId: selectedWav.id,
+                  sourceWavFileName: selectedWav.fileName,
+                }
               : {}),
           };
 
@@ -640,6 +744,14 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
               ].slice(0, 60),
             };
 
+            if (selectedWav) {
+              nextEconomy = updateShowbizStudioWavFile(nextEconomy, selectedWav.id, {
+                releasedToDistro: true,
+                releaseId: finalizedRelease.id,
+                lyrics: cleanLyrics || selectedWav.lyrics,
+              });
+            }
+
             if (selectedPlatforms.includes('billboard')) {
               nextEconomy = refreshShowbizChartsAndMarket(
                 state,
@@ -648,12 +760,18 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
               );
             }
 
-            return {
+            const baseDistributedPhone: ShowbizPhoneState = {
               ...phoneWithStats,
               spotifyCharts: nextSpotifyCharts,
               lastSpotifyUpdatedAt: Date.now(),
               economy: nextEconomy,
             };
+
+            // Đồng bộ chéo ngay sau phát hành để BXH Billboard/Spotify/YT/News/MXH/Bank khớp hoàn toàn
+            return syncShowbizEcosystemFull(state, baseDistributedPhone, {
+              refreshCharts: false,
+              reason: 'post_distribution',
+            }).nextPhone;
           });
 
           setTitle('');
@@ -663,6 +781,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           setLyricBarPresetId('hook_4');
           setCoverAvatarData(undefined);
           setCoverPrompt('');
+          setSelectedWavId('');
           if (isEpMode) {
             const freshTracks = createInitialEpTrackDrafts();
             setEpTracks(freshTracks);
@@ -670,7 +789,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           }
 
           onShowBanner?.(
-            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(spotifyInitialStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
+            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`}${selectedWav ? ` (từ ${selectedWav.fileName})` : ''} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(boostedSpotifyStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
             'info',
           );
         } finally {
@@ -689,8 +808,23 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                 .map((t) => `#${t.trackNumber} ${t.title}`)
                 .join(' · ')}.`
             : '';
+        const fourBarLines = rel?.lyrics?.trim()
+          ? sliceLyricsIntoFourBarBlocks(rel.lyrics)
+              .slice(0, 5)
+              .map(
+                (b, idx) =>
+                  `  • [4 bar #${idx + 1}]: "${b.lines.join(' / ')}"`,
+              )
+              .join('\n')
+          : '';
         onBridgeToStory(
-          `[Phân phối nhạc đa nền tảng — ${rec.distributorName}]\n${mc.name} vừa chính thức phát hành "${rec.title}"${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.${trackListLine}${rel ? ` Ghi nhận ban đầu: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify.` : ''} Hãy tiếp diễn mạch truyện theo đúng tầm danh tiếng hiện tại của ${mc.name}.`,
+          `[Phân phối nhạc đa nền tảng — ${rec.distributorName}${rec.sourceWavFileName ? ` · File ${rec.sourceWavFileName}` : ''}]\n` +
+            `${mc.name} vừa chính thức phát hành "${rec.title}"${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.${trackListLine}` +
+            `${rel ? ` Ghi nhận hiện tại: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify${rel.billboardCurrentRank ? `, Billboard #${rel.billboardCurrentRank}` : ''}${rel.audioQualityScore ? `, chất lượng phòng thu ${rel.audioQualityScore}/100` : ''}, doanh thu bản quyền ${formatUsdStandard(rel.royaltyEarnedUsd || rec.estimatedRoyaltyUsd)}.` : ''}` +
+            (fourBarLines
+              ? `\nLyric gắn liền bản thu (chia từng đoạn 4 bar):\n${fourBarLines}\nYÊU CẦU KHI CẮT CẢNH SANG NPC NGHE NHẠC: Hãy để NPC/khán giả/nghệ sĩ nghe và phản hồi tuần tự theo từng đoạn lyric mỗi 4 bar ở trên, bám sát từng câu chữ và cảm nhận chất lượng âm thanh.`
+              : '') +
+            ` Hãy tiếp diễn mạch truyện theo đúng tầm danh tiếng hiện tại của ${mc.name}.`,
           { autoSend: true },
         );
       };
@@ -734,21 +868,86 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                   </p>
                 </div>
               </div>
-              {onOpenSpotify && (
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={onOpenSpotify}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/30 whitespace-nowrap"
+                  disabled={syncingEco}
+                  onClick={handleSyncEcosystem}
+                  title="Quét BXH Billboard/Spotify/YouTube và cập nhật lại toàn bộ doanh thu bản quyền Distro, Báo chí, MXH & Ngân hàng"
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-sky-500/20 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/30 whitespace-nowrap disabled:opacity-50"
                 >
-                  <Headphones className="h-3.5 w-3.5" />
-                  <span>Mở Spotify</span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingEco ? 'animate-spin' : ''}`} />
+                  <span>Đồng bộ 1 lượt</span>
                 </button>
-              )}
+                {onOpenSpotify && (
+                  <button
+                    type="button"
+                    onClick={onOpenSpotify}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/30 whitespace-nowrap"
+                  >
+                    <Headphones className="h-3.5 w-3.5" />
+                    <span>Mở Spotify</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
           {/* Release Builder Form */}
           <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#101829] p-3.5">
+            {/* STUDIO .WAV FILE PICKER */}
+            <div className="space-y-1.5 rounded-xl border border-sky-400/25 bg-[#0b1426] p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-sky-200">
+                  <FileAudio className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Chọn file .wav từ Phòng thu Studio (đính kèm full lyric)</span>
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {studioWavFiles.length > 0
+                    ? `${studioWavFiles.length} file .wav sẵn sàng`
+                    : 'Thu âm ở mục Ngân hàng → Tài sản → Studio'}
+                </span>
+              </div>
+              {studioWavFiles.length > 0 ? (
+                <div className="space-y-1.5">
+                  <select
+                    value={selectedWavId}
+                    onChange={(e) => handleSelectStudioWav(e.target.value)}
+                    className="min-h-[36px] w-full rounded-lg bg-[#070d1b] px-2.5 text-xs text-slate-100 ring-1 ring-inset ring-sky-400/30 focus:outline-none focus:ring-sky-400/60"
+                  >
+                    <option value="">— Tự nhập thủ công hoặc chọn file .wav từ Studio —</option>
+                    {studioWavFiles.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.fileName} — “{w.title}” ({w.audioQualityScore}/100 · {w.mixStatus === 'mixed' ? 'Mix ✓' : 'Thô'}/{w.masterStatus === 'mastered' ? 'Master ✓' : 'Chưa'}{w.releasedToDistro ? ' · Đã phát hành' : ''})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedWav && (
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-emerald-500/12 px-2.5 py-1.5 text-[10.5px] text-emerald-100 ring-1 ring-inset ring-emerald-400/30">
+                      <span>
+                        Đã gán <strong>{selectedWav.fileName}</strong> · Chất lượng{' '}
+                        <strong>{selectedWav.audioQualityScore}/100</strong> ·{' '}
+                        {selectedWav.arrangementStatus === 'arranged' ? 'Phối khí ✓' : 'Nháp'} ·{' '}
+                        {selectedWav.mixStatus === 'mixed' ? 'Mix ✓' : 'Chưa mix'} ·{' '}
+                        {selectedWav.masterStatus === 'mastered' ? 'Master ✓' : 'Chưa master'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWavId('')}
+                        className="text-[10px] text-rose-200 underline"
+                      >
+                        Bỏ gán
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[10.5px] text-slate-400">
+                  Chưa có file .wav trong Phòng thu Studio. Bạn vẫn có thể nhập thủ công bên dưới hoặc sang Phòng thu Studio bấm <strong>Thu âm</strong> để xuất file .wav kèm lyric.
+                </p>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-slate-300">

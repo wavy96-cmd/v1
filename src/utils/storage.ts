@@ -20,6 +20,7 @@ import type {
   RelationshipLayerKind,
   RelationshipTone,
   SafetySetting,
+  ShowbizAssistantUndoSnapshot,
   ShowbizBankAccountMode,
   ShowbizBankTransaction,
   ShowbizBankTransactionType,
@@ -67,6 +68,7 @@ import type {
   ShowbizSpotifyChartId,
   ShowbizSpotifyPlaylist,
   ShowbizSpotifyPlaylistTrack,
+  ShowbizStudioWavFile,
   ShowbizTrendingCategory,
   ShowbizTrendingItem,
   ShowbizWallpaperConfig,
@@ -5565,19 +5567,25 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             const t = item as Record<string, unknown>;
             const title =
               typeof t.title === 'string' ? t.title.trim().slice(0, 100) : '';
-            const amountUsd =
+            const rawAmountUsd =
               typeof t.amountUsd === 'number' && Number.isFinite(t.amountUsd)
                 ? Number(t.amountUsd.toFixed(2))
                 : 0;
-            if (!title || amountUsd === 0) return null;
+            if (!title || rawAmountUsd === 0) return null;
             const account: ShowbizBankAccountMode =
               t.account === 'company' ? 'company' : 'personal';
             const type: ShowbizBankTransactionType =
               typeof t.type === 'string' && VALID_TX_TYPES.has(t.type)
                 ? (t.type as ShowbizBankTransactionType)
-                : amountUsd >= 0
+                : rawAmountUsd >= 0
                   ? 'income'
                   : 'expense';
+            // Sửa tự động bản ghi cũ từng lưu dương khi mua Studio/BĐS/Xe
+            const isLegacyPositivePurchase =
+              rawAmountUsd > 0 &&
+              (type === 'expense' || type === 'business_invest' || type === 'trade_buy') &&
+              /^mua\s+/i.test(title);
+            const amountUsd = isLegacyPositivePurchase ? -Math.abs(rawAmountUsd) : rawAmountUsd;
             return {
               id:
                 typeof t.id === 'string' && t.id.trim()
@@ -6487,6 +6495,118 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       realEstate,
       garage,
       equipmentCatalog,
+      ...(typeof eco.studioName === 'string' && eco.studioName.trim()
+        ? { studioName: eco.studioName.trim().slice(0, 72) }
+        : {}),
+      ...(Array.isArray(eco.studioWavFiles)
+        ? (() => {
+            const VALID_WAV_PRESETS = new Set<string>([
+              'intro_4',
+              'verse1_4',
+              'pre_chorus_4',
+              'hook_4',
+              'bridge_4',
+              'outro_4',
+            ]);
+            const wavs: ShowbizStudioWavFile[] = eco.studioWavFiles
+              .map((item, idx): ShowbizStudioWavFile | null => {
+                if (!item || typeof item !== 'object') return null;
+                const w = item as Record<string, unknown>;
+                const wTitle =
+                  typeof w.title === 'string' ? w.title.trim().slice(0, 100) : '';
+                if (!wTitle) return null;
+                const fileName =
+                  typeof w.fileName === 'string' && w.fileName.trim()
+                    ? w.fileName.trim().slice(0, 120)
+                    : `${wTitle.replace(/[^a-zA-Z0-9_-]+/g, '_')}.wav`;
+                const durationMinutes =
+                  typeof w.durationMinutes === 'number' &&
+                  Number.isFinite(w.durationMinutes) &&
+                  w.durationMinutes > 0
+                    ? Math.min(1440, Math.max(5, Math.round(w.durationMinutes)))
+                    : 120;
+                const audioQualityScore =
+                  typeof w.audioQualityScore === 'number' &&
+                  Number.isFinite(w.audioQualityScore)
+                    ? Math.min(100, Math.max(1, Math.round(w.audioQualityScore)))
+                    : 70;
+                const lyricBarPresetId =
+                  typeof w.lyricBarPresetId === 'string' &&
+                  VALID_WAV_PRESETS.has(w.lyricBarPresetId)
+                    ? (w.lyricBarPresetId as ShowbizLyricBarPresetId)
+                    : undefined;
+                const equippedGearNames = Array.isArray(w.equippedGearNames)
+                  ? w.equippedGearNames
+                      .filter((n): n is string => typeof n === 'string' && Boolean(n.trim()))
+                      .map((n) => n.trim().slice(0, 80))
+                      .slice(0, 12)
+                  : undefined;
+                return {
+                  id:
+                    typeof w.id === 'string' && w.id.trim()
+                      ? w.id.trim().slice(0, 64)
+                      : `wav_${idx}_${now}`,
+                  title: wTitle,
+                  fileName,
+                  genre:
+                    typeof w.genre === 'string' && w.genre.trim()
+                      ? w.genre.trim().slice(0, 48)
+                      : 'Pop / R&B',
+                  lyrics:
+                    typeof w.lyrics === 'string' ? w.lyrics.trim().slice(0, 8000) : '',
+                  ...(lyricBarPresetId ? { lyricBarPresetId } : {}),
+                  ...(typeof w.lyricBarFocusText === 'string' &&
+                  w.lyricBarFocusText.trim()
+                    ? { lyricBarFocusText: w.lyricBarFocusText.trim().slice(0, 600) }
+                    : {}),
+                  durationMinutes,
+                  durationLabel:
+                    typeof w.durationLabel === 'string' && w.durationLabel.trim()
+                      ? w.durationLabel.trim().slice(0, 48)
+                      : `${Math.floor(durationMinutes / 60)}h ${durationMinutes % 60}p`,
+                  recordedAt:
+                    typeof w.recordedAt === 'number' && Number.isFinite(w.recordedAt)
+                      ? w.recordedAt
+                      : now,
+                  ...(typeof w.storyTimeLabel === 'string' && w.storyTimeLabel.trim()
+                    ? { storyTimeLabel: w.storyTimeLabel.trim().slice(0, 48) }
+                    : {}),
+                  audioQualityScore,
+                  mixStatus: w.mixStatus === 'mixed' ? 'mixed' : 'raw',
+                  masterStatus: w.masterStatus === 'mastered' ? 'mastered' : 'unmastered',
+                  arrangementStatus:
+                    w.arrangementStatus === 'arranged' ? 'arranged' : 'draft',
+                  ...(typeof w.arrangementNote === 'string' && w.arrangementNote.trim()
+                    ? { arrangementNote: w.arrangementNote.trim().slice(0, 220) }
+                    : {}),
+                  ...(typeof w.studioNameSnapshot === 'string' &&
+                  w.studioNameSnapshot.trim()
+                    ? { studioNameSnapshot: w.studioNameSnapshot.trim().slice(0, 72) }
+                    : {}),
+                  ...(typeof w.studioValueAtRecordUsd === 'number' &&
+                  Number.isFinite(w.studioValueAtRecordUsd)
+                    ? {
+                        studioValueAtRecordUsd: Math.max(
+                          0,
+                          Number(w.studioValueAtRecordUsd.toFixed(2)),
+                        ),
+                      }
+                    : {}),
+                  ...(equippedGearNames && equippedGearNames.length > 0
+                    ? { equippedGearNames }
+                    : {}),
+                  ...(w.releasedToDistro ? { releasedToDistro: true } : {}),
+                  ...(typeof w.releaseId === 'string' && w.releaseId.trim()
+                    ? { releaseId: w.releaseId.trim().slice(0, 64) }
+                    : {}),
+                  ...(w.bridgedToStory ? { bridgedToStory: true } : {}),
+                };
+              })
+              .filter((x): x is ShowbizStudioWavFile => Boolean(x))
+              .slice(0, 60);
+            return wavs.length > 0 ? { studioWavFiles: wavs } : {};
+          })()
+        : {}),
       ...(typeof eco.assetsSeededFromCharacterAt === 'number' &&
       Number.isFinite(eco.assetsSeededFromCharacterAt)
         ? { assetsSeededFromCharacterAt: eco.assetsSeededFromCharacterAt }
@@ -6508,6 +6628,14 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
         : {}),
       ...(typeof eco.lastChartSummary === 'string' && eco.lastChartSummary.trim()
         ? { lastChartSummary: eco.lastChartSummary.trim().slice(0, 180) }
+        : {}),
+      ...(typeof eco.lastFullShowbizSyncAt === 'number' &&
+      Number.isFinite(eco.lastFullShowbizSyncAt)
+        ? { lastFullShowbizSyncAt: eco.lastFullShowbizSyncAt }
+        : {}),
+      ...(typeof eco.lastFullShowbizSyncSummary === 'string' &&
+      eco.lastFullShowbizSyncSummary.trim()
+        ? { lastFullShowbizSyncSummary: eco.lastFullShowbizSyncSummary.trim().slice(0, 220) }
         : {}),
     };
   }
@@ -6901,6 +7029,51 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             ...(typeof r.royaltyEarnedUsd === 'number' &&
             Number.isFinite(r.royaltyEarnedUsd)
               ? { royaltyEarnedUsd: Math.max(0, Number(r.royaltyEarnedUsd.toFixed(2))) }
+              : {}),
+            ...(typeof r.royaltyPaidUsd === 'number' &&
+            Number.isFinite(r.royaltyPaidUsd)
+              ? { royaltyPaidUsd: Math.max(0, Number(r.royaltyPaidUsd.toFixed(2))) }
+              : {}),
+            ...(typeof r.sourceWavId === 'string' && r.sourceWavId.trim()
+              ? { sourceWavId: r.sourceWavId.trim().slice(0, 64) }
+              : {}),
+            ...(typeof r.sourceWavFileName === 'string' && r.sourceWavFileName.trim()
+              ? { sourceWavFileName: r.sourceWavFileName.trim().slice(0, 120) }
+              : {}),
+            ...(typeof r.audioQualityScore === 'number' &&
+            Number.isFinite(r.audioQualityScore)
+              ? {
+                  audioQualityScore: Math.min(
+                    100,
+                    Math.max(1, Math.round(r.audioQualityScore)),
+                  ),
+                }
+              : {}),
+            ...(typeof r.billboardCurrentRank === 'number' &&
+            Number.isFinite(r.billboardCurrentRank) &&
+            r.billboardCurrentRank >= 1
+              ? {
+                  billboardCurrentRank: Math.min(
+                    100,
+                    Math.round(r.billboardCurrentRank),
+                  ),
+                }
+              : {}),
+            ...(typeof r.billboardPeakRank === 'number' &&
+            Number.isFinite(r.billboardPeakRank) &&
+            r.billboardPeakRank >= 1
+              ? {
+                  billboardPeakRank: Math.min(100, Math.round(r.billboardPeakRank)),
+                }
+              : {}),
+            ...(Array.isArray(r.syncedNewsMilestones)
+              ? (() => {
+                  const ms = r.syncedNewsMilestones
+                    .filter((m): m is string => typeof m === 'string' && Boolean(m.trim()))
+                    .map((m) => m.trim().slice(0, 64))
+                    .slice(0, 24);
+                  return ms.length > 0 ? { syncedNewsMilestones: ms } : {};
+                })()
               : {}),
             ...(typeof r.coverAvatarData === 'string' &&
             r.coverAvatarData.trim()
@@ -7515,6 +7688,13 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
               d.trackCount >= 1
                 ? { trackCount: Math.round(d.trackCount) }
                 : {}),
+              ...(typeof d.sourceWavId === 'string' && d.sourceWavId.trim()
+                ? { sourceWavId: d.sourceWavId.trim().slice(0, 64) }
+                : {}),
+              ...(typeof d.sourceWavFileName === 'string' &&
+              d.sourceWavFileName.trim()
+                ? { sourceWavFileName: d.sourceWavFileName.trim().slice(0, 120) }
+                : {}),
             };
           })
           .filter((x): x is ShowbizDistributionRecord => Boolean(x))
@@ -7683,6 +7863,41 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           return cleanedChat.length > 0
             ? { assistantChatHistory: cleanedChat }
             : {};
+        })()
+      : {}),
+    ...(rec.assistantUndoSnapshot && typeof rec.assistantUndoSnapshot === 'object'
+      ? (() => {
+          const snap = rec.assistantUndoSnapshot as Record<string, unknown>;
+          const snapshotJson =
+            typeof snap.snapshotJson === 'string' &&
+            snap.snapshotJson.trim().length > 2 &&
+            snap.snapshotJson.length <= 1_800_000
+              ? snap.snapshotJson
+              : '';
+          if (!snapshotJson) return {};
+          const diffs = Array.isArray(snap.diffs)
+            ? snap.diffs
+                .filter((d): d is string => typeof d === 'string' && Boolean(d.trim()))
+                .map((d) => d.trim().slice(0, 200))
+                .slice(0, 30)
+            : [];
+          const normalizedSnap: ShowbizAssistantUndoSnapshot = {
+            id:
+              typeof snap.id === 'string' && snap.id.trim()
+                ? snap.id.trim().slice(0, 64)
+                : `undo_${now}`,
+            createdAt:
+              typeof snap.createdAt === 'number' && Number.isFinite(snap.createdAt)
+                ? snap.createdAt
+                : now,
+            label:
+              typeof snap.label === 'string' && snap.label.trim()
+                ? snap.label.trim().slice(0, 120)
+                : 'Lần sửa gần nhất của Trợ lý',
+            diffs,
+            snapshotJson,
+          };
+          return { assistantUndoSnapshot: normalizedSnap };
         })()
       : {}),
   };

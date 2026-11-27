@@ -4,18 +4,21 @@ import type {
   PersonalGarageVehicle,
   PersonalRealEstateItem,
   PersonalStudioEquipmentItem,
+  PersonalStudioEquipmentSlotType,
   ShowbizBankAccountMode,
   ShowbizBankTransaction,
   ShowbizBankTransactionType,
   ShowbizBusinessCategory,
   ShowbizBusinessVenture,
   ShowbizEconomyState,
+  ShowbizLyricBarPresetId,
   ShowbizMarketAsset,
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
   ShowbizPhoneContact,
   ShowbizPhoneState,
   ShowbizPortfolioHolding,
+  ShowbizStudioWavFile,
   ShowbizWallpaperConfig,
   ShowbizWallpaperThemeId,
 } from '../types/ark';
@@ -1643,7 +1646,7 @@ export function buyShowbizRealEstate(
     account,
     type: 'business_invest',
     title: `Mua BĐS: ${property.name}`,
-    amountUsd: Number(price.toFixed(2)),
+    amountUsd: -Number(price.toFixed(2)),
     note: `${property.location}${property.monthlyIncomeUsd ? ` · Thu nhập ~${formatUsd(property.monthlyIncomeUsd)}/tháng` : ''}`,
     createdAt: now,
   };
@@ -1654,11 +1657,11 @@ export function buyShowbizRealEstate(
       ...economy,
       personalBalanceUsd:
         account === 'personal'
-          ? Number((economy.personalBalanceUsd - price).toFixed(2))
+          ? Math.max(0, Number((economy.personalBalanceUsd - price).toFixed(2)))
           : economy.personalBalanceUsd,
       companyBalanceUsd:
         account === 'company'
-          ? Number((economy.companyBalanceUsd - price).toFixed(2))
+          ? Math.max(0, Number((economy.companyBalanceUsd - price).toFixed(2)))
           : economy.companyBalanceUsd,
       realEstate: [property, ...(economy.realEstate || [])],
       transactions: [tx, ...economy.transactions].slice(0, 120),
@@ -1751,7 +1754,7 @@ export function buyShowbizGarageVehicle(
     account,
     type: 'expense',
     title: `Mua xe Garage: ${vehicle.name}`,
-    amountUsd: Number(price.toFixed(2)),
+    amountUsd: -Number(price.toFixed(2)),
     note: `${vehicle.brand}${vehicle.color ? ` · ${vehicle.color}` : ''}`,
     createdAt: now,
   };
@@ -1762,11 +1765,11 @@ export function buyShowbizGarageVehicle(
       ...economy,
       personalBalanceUsd:
         account === 'personal'
-          ? Number((economy.personalBalanceUsd - price).toFixed(2))
+          ? Math.max(0, Number((economy.personalBalanceUsd - price).toFixed(2)))
           : economy.personalBalanceUsd,
       companyBalanceUsd:
         account === 'company'
-          ? Number((economy.companyBalanceUsd - price).toFixed(2))
+          ? Math.max(0, Number((economy.companyBalanceUsd - price).toFixed(2)))
           : economy.companyBalanceUsd,
       garage: [vehicle, ...(economy.garage || [])],
       transactions: [tx, ...economy.transactions].slice(0, 120),
@@ -1817,61 +1820,538 @@ export interface ShowbizStudioEquipmentMarketOffer {
   id: string;
   name: string;
   category: PersonalStudioEquipmentItem['category'];
+  slotType: PersonalStudioEquipmentSlotType;
   marketPriceUsd: number;
+  audioQualityBonus: number;
+  mixBonus: number;
+  masterBonus: number;
+  arrangementBonus: number;
   note: string;
 }
 
 export const SHOWBIZ_STUDIO_EQUIPMENT_MARKET: ShowbizStudioEquipmentMarketOffer[] = [
   {
+    id: 'eq_mkt_shure_sm7b',
+    name: 'Micro Dynamic Shure SM7B + Cloudlifter CL-1',
+    category: 'equipment',
+    slotType: 'mic',
+    marketPriceUsd: 1_200,
+    audioQualityBonus: 5,
+    mixBonus: 3,
+    masterBonus: 1,
+    arrangementBonus: 1,
+    note: 'Micro vocal gọn gàng cho home studio, rap & thu demo sạch nền.',
+  },
+  {
+    id: 'eq_mkt_neumann_u87',
+    name: 'Micro Condenser Neumann U87 Ai + Preamp Apollo x8p',
+    category: 'equipment',
+    slotType: 'mic',
+    marketPriceUsd: 8_500,
+    audioQualityBonus: 10,
+    mixBonus: 6,
+    masterBonus: 4,
+    arrangementBonus: 2,
+    note: 'Chuẩn thu vocal phòng thu thương mại, dải trung trong trẻo sắc nét.',
+  },
+  {
+    id: 'eq_mkt_neumann_u47',
+    name: 'Bộ Micro Vintage Neumann U47 Tube + Preamp Neve 1073',
+    category: 'equipment',
+    slotType: 'mic',
+    marketPriceUsd: 28_500,
+    audioQualityBonus: 14,
+    mixBonus: 8,
+    masterBonus: 6,
+    arrangementBonus: 3,
+    note: 'Âm vocal dày, ấm, chuẩn thu âm đĩa đơn hạng A & Billboard.',
+  },
+  {
+    id: 'eq_mkt_sony_c800g',
+    name: 'Micro Huyền Thoại Sony C-800G PAC + Tube-Tech CL 1B',
+    category: 'equipment',
+    slotType: 'mic',
+    marketPriceUsd: 42_000,
+    audioQualityBonus: 17,
+    mixBonus: 10,
+    masterBonus: 8,
+    arrangementBonus: 3,
+    note: 'Combo thu vocal top-tier chuyên trị R&B, Hip-Hop & Pop toàn cầu.',
+  },
+  {
     id: 'eq_mkt_wav_lab_upgrade',
     name: 'Nâng cấp Acoustic & Control Room (Chuẩn Phòng thu Flagship)',
     category: 'studio',
+    slotType: 'acoustic',
     marketPriceUsd: 185_000,
+    audioQualityBonus: 16,
+    mixBonus: 14,
+    masterBonus: 12,
+    arrangementBonus: 6,
     note: 'Cách âm chuẩn phòng thu Los Angeles, dàn loa kiểm âm Genelec 8361A & hệ thống đèn ambient.',
   },
   {
     id: 'eq_mkt_neve_88r',
     name: 'Bàn Mixer Analog AMS Neve 88R (36-Channel)',
     category: 'equipment',
+    slotType: 'mixer',
     marketPriceUsd: 145_000,
+    audioQualityBonus: 15,
+    mixBonus: 18,
+    masterBonus: 10,
+    arrangementBonus: 5,
     note: 'Bàn trộn huyền thoại chuyên dùng cho các album đạt giải Grammy.',
-  },
-  {
-    id: 'eq_mkt_neumann_u47',
-    name: 'Bộ Micro Vintage Neumann U47 Tube + Preamp 1073',
-    category: 'equipment',
-    marketPriceUsd: 28_500,
-    note: 'Âm vocal dày, ấm, chuẩn thu âm đĩa đơn hạng A.',
-  },
-  {
-    id: 'eq_mkt_steinway_d',
-    name: 'Đại dương cầm Steinway & Sons Model D Concert Grand',
-    category: 'instrument',
-    marketPriceUsd: 198_000,
-    note: 'Đặt trung tâm phòng thu / penthouse để sáng tác & quay live session.',
   },
   {
     id: 'eq_mkt_dolby_atmos',
     name: 'Hệ thống Mastering Dolby Atmos 7.1.4 Spatial Audio',
     category: 'studio',
+    slotType: 'mastering',
     marketPriceUsd: 82_000,
+    audioQualityBonus: 13,
+    mixBonus: 10,
+    masterBonus: 18,
+    arrangementBonus: 4,
     note: 'Đạt chuẩn phát hành Spatial Audio trên Apple Music & Spotify.',
   },
   {
     id: 'eq_mkt_vintage_synth',
     name: 'Bộ Synth Analog Prophet-5 & Moog One 16-Voice',
     category: 'instrument',
+    slotType: 'instrument',
     marketPriceUsd: 14_500,
+    audioQualityBonus: 7,
+    mixBonus: 4,
+    masterBonus: 3,
+    arrangementBonus: 14,
     note: 'Tạo màu âm thanh độc bản cho beat Hip-Hop, R&B & Synth-Pop.',
+  },
+  {
+    id: 'eq_mkt_steinway_d',
+    name: 'Đại dương cầm Steinway & Sons Model D Concert Grand',
+    category: 'instrument',
+    slotType: 'instrument',
+    marketPriceUsd: 198_000,
+    audioQualityBonus: 11,
+    mixBonus: 5,
+    masterBonus: 4,
+    arrangementBonus: 18,
+    note: 'Đặt trung tâm phòng thu / penthouse để sáng tác & quay live session.',
   },
   {
     id: 'eq_mkt_master_catalog',
     name: 'Mua lại 100% Quyền Master Catalog Indie (Gói 5 bản thu)',
     category: 'catalog',
+    slotType: 'catalog',
     marketPriceUsd: 120_000,
+    audioQualityBonus: 4,
+    mixBonus: 2,
+    masterBonus: 4,
+    arrangementBonus: 4,
     note: 'Tăng doanh thu bản quyền dài hạn và định giá danh mục âm nhạc.',
   },
 ];
+
+export function inferStudioGearMetadata(item: PersonalStudioEquipmentItem): {
+  slotType: PersonalStudioEquipmentSlotType;
+  audioQualityBonus: number;
+  mixBonus: number;
+  masterBonus: number;
+  arrangementBonus: number;
+  isEquipped: boolean;
+} {
+  const lower = `${item.name} ${item.note || ''}`.toLowerCase();
+  let slotType: PersonalStudioEquipmentSlotType = item.slotType || 'other';
+  if (!item.slotType) {
+    if (/(micro|mic\b|u47|u87|sm7b|c-?800g|condenser|vocal|preamp)/i.test(lower)) {
+      slotType = 'mic';
+    } else if (/(mixer|console|neve|ssl|interface|apollo|bàn trộn)/i.test(lower)) {
+      slotType = 'mixer';
+    } else if (/(master|atmos|spatial|compressor|eq\b|outboard)/i.test(lower)) {
+      slotType = 'mastering';
+    } else if (/(acoustic|cách âm|control room|genelec|loa kiểm âm|booth|phòng thu|studio)/i.test(lower) || item.category === 'studio') {
+      slotType = 'acoustic';
+    } else if (/(synth|piano|guitar|drum|dương cầm|nhạc cụ|moog|steinway)/i.test(lower) || item.category === 'instrument') {
+      slotType = 'instrument';
+    } else if (item.category === 'catalog' || item.category === 'rights') {
+      slotType = 'catalog';
+    } else {
+      slotType = 'other';
+    }
+  }
+
+  const price = Math.max(0, Number(item.estimatedValueUsd) || 0);
+  const tierScore =
+    price >= 150_000 ? 15 : price >= 60_000 ? 12 : price >= 20_000 ? 10 : price >= 5_000 ? 7 : price >= 1_000 ? 5 : 3;
+
+  const audioQualityBonus =
+    item.audioQualityBonus && item.audioQualityBonus > 0
+      ? item.audioQualityBonus
+      : slotType === 'mic'
+        ? Math.min(18, tierScore + 3)
+        : slotType === 'acoustic'
+          ? Math.min(18, tierScore + 2)
+          : slotType === 'mixer' || slotType === 'mastering'
+            ? Math.min(16, tierScore + 1)
+            : Math.min(12, tierScore);
+
+  const mixBonus =
+    item.mixBonus && item.mixBonus > 0
+      ? item.mixBonus
+      : slotType === 'mixer'
+        ? Math.min(20, tierScore + 5)
+        : slotType === 'acoustic'
+          ? Math.min(16, tierScore + 2)
+          : Math.max(2, Math.round(tierScore * 0.6));
+
+  const masterBonus =
+    item.masterBonus && item.masterBonus > 0
+      ? item.masterBonus
+      : slotType === 'mastering'
+        ? Math.min(20, tierScore + 6)
+        : slotType === 'acoustic'
+          ? Math.min(14, tierScore)
+          : Math.max(1, Math.round(tierScore * 0.5));
+
+  const arrangementBonus =
+    item.arrangementBonus && item.arrangementBonus > 0
+      ? item.arrangementBonus
+      : slotType === 'instrument'
+        ? Math.min(20, tierScore + 6)
+        : Math.max(1, Math.round(tierScore * 0.4));
+
+  // Với save cũ chưa có cờ equippedInStudio: tự động coi phòng thu gốc (category === 'studio') là đang lắp, còn thiết bị lẻ có thể bấm lắp vào phòng thu
+  const isEquipped =
+    typeof item.equippedInStudio === 'boolean'
+      ? item.equippedInStudio
+      : item.category === 'studio';
+
+  return {
+    slotType,
+    audioQualityBonus,
+    mixBonus,
+    masterBonus,
+    arrangementBonus,
+    isEquipped,
+  };
+}
+
+export interface ShowbizStudioMetrics {
+  studioName: string;
+  equippedItems: Array<
+    PersonalStudioEquipmentItem & {
+      resolvedSlot: PersonalStudioEquipmentSlotType;
+      resolvedQuality: number;
+      resolvedMix: number;
+      resolvedMaster: number;
+      resolvedArrangement: number;
+    }
+  >;
+  unequippedItems: Array<
+    PersonalStudioEquipmentItem & {
+      resolvedSlot: PersonalStudioEquipmentSlotType;
+      resolvedQuality: number;
+      resolvedMix: number;
+      resolvedMaster: number;
+      resolvedArrangement: number;
+    }
+  >;
+  equippedCount: number;
+  micCount: number;
+  studioValueUsd: number;
+  totalCatalogValueUsd: number;
+  audioQualityScore: number;
+  vocalClarityScore: number;
+  mixScore: number;
+  masterScore: number;
+  arrangementScore: number;
+  tierLabel: string;
+}
+
+export function computeShowbizStudioMetrics(
+  economy: ShowbizEconomyState,
+): ShowbizStudioMetrics {
+  const list = economy.equipmentCatalog || [];
+  const equippedItems: ShowbizStudioMetrics['equippedItems'] = [];
+  const unequippedItems: ShowbizStudioMetrics['unequippedItems'] = [];
+
+  let equippedValueUsd = 0;
+  let totalCatalogValueUsd = 0;
+  let qualityBonusSum = 0;
+  let vocalBonusSum = 0;
+  let mixBonusSum = 0;
+  let masterBonusSum = 0;
+  let arrangementBonusSum = 0;
+  let micCount = 0;
+
+  for (const item of list) {
+    const meta = inferStudioGearMetadata(item);
+    const val = Math.max(0, Number(item.estimatedValueUsd) || 0);
+    totalCatalogValueUsd += val;
+    const enriched = {
+      ...item,
+      resolvedSlot: meta.slotType,
+      resolvedQuality: meta.audioQualityBonus,
+      resolvedMix: meta.mixBonus,
+      resolvedMaster: meta.masterBonus,
+      resolvedArrangement: meta.arrangementBonus,
+    };
+    if (meta.isEquipped) {
+      equippedItems.push(enriched);
+      equippedValueUsd += val;
+      qualityBonusSum += meta.audioQualityBonus;
+      if (meta.slotType === 'mic') {
+        micCount += 1;
+        vocalBonusSum += meta.audioQualityBonus + 4;
+      } else if (meta.slotType === 'acoustic') {
+        vocalBonusSum += Math.round(meta.audioQualityBonus * 0.6);
+      }
+      mixBonusSum += meta.mixBonus;
+      masterBonusSum += meta.masterBonus;
+      arrangementBonusSum += meta.arrangementBonus;
+    } else {
+      unequippedItems.push(enriched);
+    }
+  }
+
+  const audioQualityScore = Math.min(100, 48 + qualityBonusSum);
+  const vocalClarityScore = Math.min(100, 45 + vocalBonusSum);
+  const mixScore = Math.min(100, 45 + mixBonusSum);
+  const masterScore = Math.min(100, 44 + masterBonusSum);
+  const arrangementScore = Math.min(100, 46 + arrangementBonusSum);
+
+  const tierLabel =
+    audioQualityScore >= 92
+      ? 'Flagship Grammy Studio'
+      : audioQualityScore >= 82
+        ? 'Major Label Studio'
+        : audioQualityScore >= 70
+          ? 'Pro Commercial Studio'
+          : audioQualityScore >= 58
+            ? 'Indie Recording Booth'
+            : 'Home Demo Setup';
+
+  return {
+    studioName: economy.studioName?.trim() || 'Phòng thu Studio riêng',
+    equippedItems,
+    unequippedItems,
+    equippedCount: equippedItems.length,
+    micCount,
+    studioValueUsd: Number(equippedValueUsd.toFixed(2)),
+    totalCatalogValueUsd: Number(totalCatalogValueUsd.toFixed(2)),
+    audioQualityScore,
+    vocalClarityScore,
+    mixScore,
+    masterScore,
+    arrangementScore,
+    tierLabel,
+  };
+}
+
+export function toggleStudioEquipmentEquipped(
+  economy: ShowbizEconomyState,
+  itemId: string,
+  forceEquipped?: boolean,
+): ShowbizEconomyState {
+  const list = economy.equipmentCatalog || [];
+  return {
+    ...economy,
+    equipmentCatalog: list.map((item) => {
+      if (item.id !== itemId) return item;
+      const meta = inferStudioGearMetadata(item);
+      const nextEquipped =
+        typeof forceEquipped === 'boolean' ? forceEquipped : !meta.isEquipped;
+      return {
+        ...item,
+        slotType: meta.slotType,
+        audioQualityBonus: meta.audioQualityBonus,
+        mixBonus: meta.mixBonus,
+        masterBonus: meta.masterBonus,
+        arrangementBonus: meta.arrangementBonus,
+        equippedInStudio: nextEquipped,
+      };
+    }),
+  };
+}
+
+export function renameShowbizStudio(
+  economy: ShowbizEconomyState,
+  studioName: string,
+): ShowbizEconomyState {
+  const clean = studioName.trim().slice(0, 72);
+  return {
+    ...economy,
+    studioName: clean || 'Phòng thu Studio riêng',
+  };
+}
+
+function buildSafeWavFileName(title: string): string {
+  const ascii = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 44);
+  return `${ascii || 'Studio_Track'}_Master.wav`;
+}
+
+export function formatStudioDurationLabel(durationMinutes: number): string {
+  const mins = Math.max(5, Math.round(durationMinutes));
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (hrs <= 0) return `${rem} phút`;
+  if (rem === 0) return `${hrs} giờ`;
+  return `${hrs} giờ ${rem} phút`;
+}
+
+export function computeWavQualityFromStages(
+  baseStudioQuality: number,
+  mixStatus: 'raw' | 'mixed',
+  masterStatus: 'unmastered' | 'mastered',
+  arrangementStatus: 'draft' | 'arranged',
+): number {
+  let score = Math.max(40, Math.min(92, Math.round(baseStudioQuality * 0.88)));
+  if (arrangementStatus === 'arranged') score += 5;
+  if (mixStatus === 'mixed') score += 6;
+  if (masterStatus === 'mastered') score += 7;
+  return Math.min(100, Math.max(40, score));
+}
+
+export function createShowbizStudioWavFile(
+  economy: ShowbizEconomyState,
+  input: {
+    title: string;
+    genre: string;
+    lyrics: string;
+    lyricBarPresetId?: ShowbizLyricBarPresetId;
+    lyricBarFocusText?: string;
+    durationMinutes: number;
+    storyTimeLabel?: string;
+    mixStatus?: 'raw' | 'mixed';
+    masterStatus?: 'unmastered' | 'mastered';
+    arrangementStatus?: 'draft' | 'arranged';
+    arrangementNote?: string;
+    bridgedToStory?: boolean;
+  },
+): { ok: true; wavFile: ShowbizStudioWavFile; nextEconomy: ShowbizEconomyState } | { ok: false; error: string } {
+  const title = input.title.trim().slice(0, 100);
+  if (!title) {
+    return { ok: false, error: 'Hãy nhập tên bản thu âm.' };
+  }
+  const metrics = computeShowbizStudioMetrics(economy);
+  const mixStatus = input.mixStatus === 'mixed' ? 'mixed' : 'raw';
+  const masterStatus = input.masterStatus === 'mastered' ? 'mastered' : 'unmastered';
+  const arrangementStatus = input.arrangementStatus === 'arranged' ? 'arranged' : 'draft';
+  const durationMinutes = Math.min(1440, Math.max(15, Math.round(input.durationMinutes || 120)));
+  const audioQualityScore = computeWavQualityFromStages(
+    metrics.audioQualityScore,
+    mixStatus,
+    masterStatus,
+    arrangementStatus,
+  );
+  const now = Date.now();
+  const wavFile: ShowbizStudioWavFile = {
+    id: `wav_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    fileName: buildSafeWavFileName(title),
+    genre: input.genre.trim().slice(0, 48) || 'Pop / R&B',
+    lyrics: input.lyrics.trim().slice(0, 8000),
+    ...(input.lyricBarPresetId ? { lyricBarPresetId: input.lyricBarPresetId } : {}),
+    ...(input.lyricBarFocusText?.trim()
+      ? { lyricBarFocusText: input.lyricBarFocusText.trim().slice(0, 600) }
+      : {}),
+    durationMinutes,
+    durationLabel: formatStudioDurationLabel(durationMinutes),
+    recordedAt: now,
+    ...(input.storyTimeLabel?.trim()
+      ? { storyTimeLabel: input.storyTimeLabel.trim().slice(0, 48) }
+      : {}),
+    audioQualityScore,
+    mixStatus,
+    masterStatus,
+    arrangementStatus,
+    ...(input.arrangementNote?.trim()
+      ? { arrangementNote: input.arrangementNote.trim().slice(0, 220) }
+      : {}),
+    studioNameSnapshot: metrics.studioName,
+    studioValueAtRecordUsd: metrics.studioValueUsd,
+    equippedGearNames: metrics.equippedItems.map((g) => g.name).slice(0, 8),
+    ...(input.bridgedToStory ? { bridgedToStory: true } : {}),
+  };
+
+  return {
+    ok: true,
+    wavFile,
+    nextEconomy: {
+      ...economy,
+      studioWavFiles: [wavFile, ...(economy.studioWavFiles || [])].slice(0, 60),
+    },
+  };
+}
+
+export function updateShowbizStudioWavFile(
+  economy: ShowbizEconomyState,
+  wavId: string,
+  patch: Partial<
+    Pick<
+      ShowbizStudioWavFile,
+      | 'title'
+      | 'genre'
+      | 'lyrics'
+      | 'mixStatus'
+      | 'masterStatus'
+      | 'arrangementStatus'
+      | 'arrangementNote'
+      | 'releasedToDistro'
+      | 'releaseId'
+      | 'bridgedToStory'
+      | 'audioQualityScore'
+    >
+  >,
+): ShowbizEconomyState {
+  const metrics = computeShowbizStudioMetrics(economy);
+  return {
+    ...economy,
+    studioWavFiles: (economy.studioWavFiles || []).map((wav) => {
+      if (wav.id !== wavId) return wav;
+      const nextMix = patch.mixStatus ?? wav.mixStatus;
+      const nextMaster = patch.masterStatus ?? wav.masterStatus;
+      const nextArr = patch.arrangementStatus ?? wav.arrangementStatus;
+      const nextTitle = patch.title?.trim() ? patch.title.trim().slice(0, 100) : wav.title;
+      const recomputedQuality =
+        typeof patch.audioQualityScore === 'number' && Number.isFinite(patch.audioQualityScore)
+          ? Math.min(100, Math.max(1, Math.round(patch.audioQualityScore)))
+          : computeWavQualityFromStages(
+              metrics.audioQualityScore,
+              nextMix,
+              nextMaster,
+              nextArr,
+            );
+      return {
+        ...wav,
+        ...patch,
+        title: nextTitle,
+        fileName: patch.title?.trim() ? buildSafeWavFileName(nextTitle) : wav.fileName,
+        mixStatus: nextMix,
+        masterStatus: nextMaster,
+        arrangementStatus: nextArr,
+        audioQualityScore: recomputedQuality,
+      };
+    }),
+  };
+}
+
+export function deleteShowbizStudioWavFile(
+  economy: ShowbizEconomyState,
+  wavId: string,
+): ShowbizEconomyState {
+  return {
+    ...economy,
+    studioWavFiles: (economy.studioWavFiles || []).filter((w) => w.id !== wavId),
+  };
+}
 
 export function buyShowbizStudioEquipment(
   economy: ShowbizEconomyState,
@@ -1881,6 +2361,12 @@ export function buyShowbizStudioEquipment(
     priceUsd: number;
     note?: string;
     imageData?: string;
+    slotType?: PersonalStudioEquipmentSlotType;
+    equippedInStudio?: boolean;
+    audioQualityBonus?: number;
+    mixBonus?: number;
+    masterBonus?: number;
+    arrangementBonus?: number;
   },
   account: ShowbizBankAccountMode = 'personal',
 ): {
@@ -1888,54 +2374,74 @@ export function buyShowbizStudioEquipment(
   error?: string;
   nextEconomy?: ShowbizEconomyState;
   item?: PersonalStudioEquipmentItem;
+  previousBalanceUsd?: number;
+  remainingBalanceUsd?: number;
 } {
   const cleanName = item.name.trim().slice(0, 96);
   if (!cleanName) {
     return { ok: false, error: 'Hãy nhập tên Studio, Thiết bị hoặc Catalog cần mua.' };
   }
-  const price = Math.max(0, Number(item.priceUsd) || 0);
-  if (price <= 0) {
+  const price = Math.max(0, Number(Number(item.priceUsd).toFixed(2)) || 0);
+  if (!Number.isFinite(price) || price <= 0) {
     return { ok: false, error: 'Giá mua phải lớn hơn $0 để trừ tiền ngân hàng.' };
   }
-  const balance =
-    account === 'company' ? economy.companyBalanceUsd : economy.personalBalanceUsd;
-  if (balance < price) {
+  const balance = Number(
+    (account === 'company' ? economy.companyBalanceUsd : economy.personalBalanceUsd) || 0,
+  );
+  if (!Number.isFinite(balance) || balance < price) {
     return {
       ok: false,
       error: `Số dư ${account === 'company' ? 'Quỹ công ty' : 'TK Cá nhân'} không đủ (${formatUsd(balance)} < ${formatUsd(price)}).`,
     };
   }
   const now = Date.now();
-  const nextItem: PersonalStudioEquipmentItem = {
+  const baseItem: PersonalStudioEquipmentItem = {
     id: `eq_${now}_${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
     category: item.category,
     estimatedValueUsd: price,
     ...(item.note?.trim() ? { note: item.note.trim().slice(0, 220) } : {}),
     ...(item.imageData?.trim() ? { imageData: item.imageData.trim() } : {}),
+    ...(item.slotType ? { slotType: item.slotType } : {}),
+    ...(item.audioQualityBonus ? { audioQualityBonus: item.audioQualityBonus } : {}),
+    ...(item.mixBonus ? { mixBonus: item.mixBonus } : {}),
+    ...(item.masterBonus ? { masterBonus: item.masterBonus } : {}),
+    ...(item.arrangementBonus ? { arrangementBonus: item.arrangementBonus } : {}),
   };
+  const inferred = inferStudioGearMetadata(baseItem);
+  const nextItem: PersonalStudioEquipmentItem = {
+    ...baseItem,
+    slotType: inferred.slotType,
+    audioQualityBonus: inferred.audioQualityBonus,
+    mixBonus: inferred.mixBonus,
+    masterBonus: inferred.masterBonus,
+    arrangementBonus: inferred.arrangementBonus,
+    // Mặc định đặt ở kho thiết bị để người dùng mở Phòng thu Studio lắp đặt (hoặc nhận cờ equippedInStudio nếu truyền vào)
+    equippedInStudio:
+      typeof item.equippedInStudio === 'boolean' ? item.equippedInStudio : false,
+  };
+  const remainingBalance = Math.max(0, Number((balance - price).toFixed(2)));
   const tx: ShowbizBankTransaction = {
     id: `sb_tx_eq_buy_${now}`,
     account,
     type: 'expense',
     title: `Mua Studio/Thiết bị: ${cleanName}`,
-    amountUsd: price,
-    note: `Thanh toán thực tế từ ${account === 'company' ? economy.companyName : 'Tài khoản cá nhân'}`,
+    // Bắt buộc lưu số âm (-price) để sao kê ghi nhận khoản CHI, không bao giờ cộng ngược
+    amountUsd: -price,
+    note: `Đã trừ ${formatUsd(price)} từ ${account === 'company' ? economy.companyName : 'Tài khoản cá nhân'} · Còn ${formatUsd(remainingBalance)}`,
     createdAt: now,
   };
   return {
     ok: true,
     item: nextItem,
+    previousBalanceUsd: balance,
+    remainingBalanceUsd: remainingBalance,
     nextEconomy: {
       ...economy,
       personalBalanceUsd:
-        account === 'personal'
-          ? Number((economy.personalBalanceUsd - price).toFixed(2))
-          : economy.personalBalanceUsd,
+        account === 'personal' ? remainingBalance : economy.personalBalanceUsd,
       companyBalanceUsd:
-        account === 'company'
-          ? Number((economy.companyBalanceUsd - price).toFixed(2))
-          : economy.companyBalanceUsd,
+        account === 'company' ? remainingBalance : economy.companyBalanceUsd,
       equipmentCatalog: [nextItem, ...(economy.equipmentCatalog || [])].slice(0, 50),
       transactions: [tx, ...economy.transactions].slice(0, 120),
     },

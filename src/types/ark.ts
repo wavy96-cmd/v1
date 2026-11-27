@@ -517,6 +517,15 @@ export interface PersonalGarageVehicle {
   imageData?: string;
 }
 
+export type PersonalStudioEquipmentSlotType =
+  | 'mic'
+  | 'mixer'
+  | 'acoustic'
+  | 'mastering'
+  | 'instrument'
+  | 'catalog'
+  | 'other';
+
 export interface PersonalStudioEquipmentItem {
   id: string;
   name: string;
@@ -524,6 +533,43 @@ export interface PersonalStudioEquipmentItem {
   estimatedValueUsd: number;
   note?: string;
   imageData?: string;
+  /** Loại khe lắp đặt trong Phòng thu Studio */
+  slotType?: PersonalStudioEquipmentSlotType;
+  /** Đang được trang bị/lắp đặt trực tiếp trong Phòng thu Studio */
+  equippedInStudio?: boolean;
+  /** Điểm cộng chất lượng âm thanh tổng khi trang bị */
+  audioQualityBonus?: number;
+  /** Điểm cộng kỹ thuật Mix */
+  mixBonus?: number;
+  /** Điểm cộng kỹ thuật Master */
+  masterBonus?: number;
+  /** Điểm cộng Phối khí / Sáng tác */
+  arrangementBonus?: number;
+}
+
+export interface ShowbizStudioWavFile {
+  id: string;
+  title: string;
+  fileName: string;
+  genre: string;
+  lyrics: string;
+  lyricBarPresetId?: ShowbizLyricBarPresetId;
+  lyricBarFocusText?: string;
+  durationMinutes: number;
+  durationLabel: string;
+  recordedAt: number;
+  storyTimeLabel?: string;
+  audioQualityScore: number;
+  mixStatus: 'raw' | 'mixed';
+  masterStatus: 'unmastered' | 'mastered';
+  arrangementStatus: 'draft' | 'arranged';
+  arrangementNote?: string;
+  studioNameSnapshot?: string;
+  studioValueAtRecordUsd?: number;
+  equippedGearNames?: string[];
+  releasedToDistro?: boolean;
+  releaseId?: string;
+  bridgedToStory?: boolean;
 }
 
 export interface CharacterPersonalAssets {
@@ -742,6 +788,10 @@ export interface ShowbizEconomyState {
   garage?: PersonalGarageVehicle[];
   /** Thiết bị / Studio / Catalog âm nhạc cá nhân */
   equipmentCatalog?: PersonalStudioEquipmentItem[];
+  /** Tên Phòng thu Studio riêng của Main */
+  studioName?: string;
+  /** Kho file .wav đã thu âm / mix / master / phối khí lưu trong Phòng thu Studio */
+  studioWavFiles?: ShowbizStudioWavFile[];
   /** Dấu mốc thời gian đã đồng bộ tài sản khởi đầu từ hồ sơ nhân vật */
   assetsSeededFromCharacterAt?: number;
   lastMarketRefreshAt?: number;
@@ -749,6 +799,8 @@ export interface ShowbizEconomyState {
   lastStorySyncTurnCount?: number;
   lastMarketSummary?: string;
   lastChartSummary?: string;
+  lastFullShowbizSyncAt?: number;
+  lastFullShowbizSyncSummary?: string;
 }
 
 export type ShowbizTrendingCategory =
@@ -914,6 +966,9 @@ export interface ShowbizDistributionRecord {
   coverAvatarData?: string;
   /** Số lượng ca khúc (đối với EP / Mini Album) */
   trackCount?: number;
+  /** File .wav nguồn từ Phòng thu Studio (nếu phát hành từ file Studio) */
+  sourceWavId?: string;
+  sourceWavFileName?: string;
 }
 
 export type ShowbizYoutubeCreatorType =
@@ -968,6 +1023,17 @@ export interface ShowbizMusicRelease {
   spotifyDailyStreams?: number;
   /** Doanh thu royalty ước tính đã đồng bộ */
   royaltyEarnedUsd?: number;
+  /** Tổng tiền bản quyền đã thực sự giải ngân vào Ngân hàng (tránh cộng trùng khi đồng bộ lại) */
+  royaltyPaidUsd?: number;
+  /** Liên kết trực tiếp với file .wav từ Phòng thu Studio */
+  sourceWavId?: string;
+  sourceWavFileName?: string;
+  audioQualityScore?: number;
+  /** Thứ hạng Billboard hiện tại & cao nhất đã đạt */
+  billboardCurrentRank?: number;
+  billboardPeakRank?: number;
+  /** Các mốc báo chí/MXH đã tạo để không spam bài trùng khi đồng bộ lại */
+  syncedNewsMilestones?: string[];
   /** Ảnh bìa dạng avatar thu gọn lưu riêng trong danh sách nhạc của Main — không bị dọn khi dọn ảnh tạm màn Truyện */
   coverAvatarData?: string;
   /** Prompt tạo ảnh bìa do AI viết (nếu có) */
@@ -1111,12 +1177,22 @@ export interface ShowbizPhoneState {
   blockedShowbizNames?: string[];
   /** Lịch sử hội thoại bền vững của Trợ lý sửa lỗi Showbiz (lưu trong localStorage & file save) */
   assistantChatHistory?: ShowbizFixChatMessage[];
+  /** Snapshot tự động trước lần can thiệp trực tiếp gần nhất của Trợ lý sửa lỗi (dùng cho nút Hoàn tác) */
+  assistantUndoSnapshot?: ShowbizAssistantUndoSnapshot;
   /** Kho bài đăng trang cá nhân riêng cho từng nghệ sĩ/NPC (key: tên chuẩn hóa) để profile không bao giờ trống */
   artistProfilePosts?: Record<string, ShowbizPhonePost[]>;
   /** Ảnh đại diện tùy chỉnh siêu nhẹ (nén 128x128 WebP/JPEG hoặc URL) riêng cho Main trên Điện thoại Showbiz */
   customMcAvatarData?: string;
   /** Kho ảnh đại diện nghệ sĩ/NPC dạng URL siêu nhẹ (Wikipedia/iTunes 0KB) hoặc ảnh upload nén 128x128 (key: tên chuẩn hóa) */
   artistAvatarUrls?: Record<string, string>;
+}
+
+export interface ShowbizAssistantUndoSnapshot {
+  id: string;
+  createdAt: number;
+  label: string;
+  diffs: string[];
+  snapshotJson: string;
 }
 
 export interface ReferenceComparisonResult {

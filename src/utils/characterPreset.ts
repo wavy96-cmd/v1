@@ -259,6 +259,27 @@ export function normalizeEquipmentCatalogList(
       )
         ? (rec.category as PersonalStudioEquipmentItem['category'])
         : 'studio';
+    const VALID_SLOT_TYPES = new Set<string>([
+      'mic',
+      'mixer',
+      'acoustic',
+      'mastering',
+      'instrument',
+      'catalog',
+      'other',
+    ]);
+    const slotType =
+      typeof rec.slotType === 'string' && VALID_SLOT_TYPES.has(rec.slotType)
+        ? (rec.slotType as PersonalStudioEquipmentItem['slotType'])
+        : undefined;
+    const toBonus = (val: unknown): number | undefined =>
+      typeof val === 'number' && Number.isFinite(val) && val > 0
+        ? Math.min(40, Math.round(val))
+        : undefined;
+    const audioQualityBonus = toBonus(rec.audioQualityBonus);
+    const mixBonus = toBonus(rec.mixBonus);
+    const masterBonus = toBonus(rec.masterBonus);
+    const arrangementBonus = toBonus(rec.arrangementBonus);
     out.push({
       id:
         typeof rec.id === 'string' && rec.id.trim()
@@ -273,6 +294,14 @@ export function normalizeEquipmentCatalogList(
       ...(typeof rec.imageData === 'string' && rec.imageData.trim().length > 0 && rec.imageData.length <= 260_000
         ? { imageData: rec.imageData.trim() }
         : {}),
+      ...(slotType ? { slotType } : {}),
+      ...(typeof rec.equippedInStudio === 'boolean'
+        ? { equippedInStudio: rec.equippedInStudio }
+        : {}),
+      ...(audioQualityBonus ? { audioQualityBonus } : {}),
+      ...(mixBonus ? { mixBonus } : {}),
+      ...(masterBonus ? { masterBonus } : {}),
+      ...(arrangementBonus ? { arrangementBonus } : {}),
     });
     if (out.length >= 50) break;
   }

@@ -4,12 +4,15 @@ import {
   BarChart3,
   Bot,
   CheckCircle2,
+  ClipboardList,
   DatabaseZap,
   FilterX,
   Globe2,
   MessageSquareText,
   Newspaper,
   RefreshCw,
+  RotateCcw,
+  SearchCheck,
   Send,
   ShieldCheck,
   Sliders,
@@ -17,10 +20,16 @@ import {
   Trash2,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ArkState,
+  ShowbizContractPartnerTier,
+  ShowbizContractPartnerType,
+  ShowbizContractStatus,
   ShowbizFixChatMessage,
+  ShowbizMusicChartEntry,
+  ShowbizNewsArticle,
   ShowbizPhoneContact,
   ShowbizPhoneState,
   ShowbizRegionId,
@@ -36,9 +45,18 @@ import {
   formatUsdStandard,
 } from '../utils/currencyFormat';
 import {
+  buildManagerAvailabilityReport,
+  createCustomShowbizContract,
+  getContractStatusLabel,
+} from '../utils/showbizContracts';
+import {
+  computeShowbizStudioMetrics,
   ensureShowbizEconomyState,
   refreshShowbizChartsAndMarket,
+  renameShowbizStudio,
   syncCharacterAssetsIntoEconomy,
+  toggleStudioEquipmentEquipped,
+  updateShowbizStudioWavFile,
 } from '../utils/showbizEconomy';
 import {
   evaluateMainShowbizFame,
@@ -71,6 +89,11 @@ import {
   STARTING_FAME_PRESETS,
   type ShowbizDiagnosticItem,
 } from '../utils/showbizRegionEngine';
+import {
+  createAssistantUndoSnapshot,
+  restoreAssistantUndoSnapshot,
+  syncShowbizEcosystemFull,
+} from '../utils/showbizSyncEngine';
 import { normalizeShowbizPhoneState } from '../utils/storage';
 import { CurrencyInput } from './CurrencyInput';
 
@@ -85,6 +108,8 @@ interface ShowbizFixAssistantModalProps {
   onShowBanner?: (text: string, type?: 'info' | 'err') => void;
 }
 
+type AssistantOperationMode = 'diagnose' | 'apply';
+
 type QuickMaintenanceId =
   | 'resync_charts_100'
   | 'filter_foreign_artists'
@@ -97,7 +122,78 @@ type StructuredFixAction =
   | { type: 'DELETE_CONTACTS'; names: string[] }
   | { type: 'ADD_TO_BLOCKLIST'; names: string[] }
   | { type: 'CLEAN_NON_ARTISTS' }
-  | { type: 'SYNC_ACTIVE_ARTISTS' };
+  | { type: 'SYNC_ACTIVE_ARTISTS' }
+  | { type: 'SYNC_BILLBOARD_ECOSYSTEM'; refreshCharts?: boolean }
+  | {
+      type: 'SET_CREATOR_STATS';
+      instaFollowers?: number;
+      youtubeSubscribers?: number;
+      spotifyMonthlyListeners?: number;
+    }
+  | {
+      type: 'SET_FINANCE';
+      personalBalanceUsd?: number;
+      companyBalanceUsd?: number;
+      deltaPersonalUsd?: number;
+      note?: string;
+      repairPurchaseSigns?: boolean;
+    }
+  | {
+      type: 'UPDATE_RELEASE';
+      titleQuery: string;
+      billboardRank?: number;
+      spotifyStreams?: number;
+      viewsCount?: number;
+      royaltyEarnedUsd?: number;
+      lyrics?: string;
+      audioQualityScore?: number;
+      autoSyncEcosystem?: boolean;
+    }
+  | {
+      type: 'UPDATE_CONTRACT';
+      partnerQuery: string;
+      status?: ShowbizContractStatus;
+      totalValueUsd?: number;
+      progressPct?: number;
+    }
+  | {
+      type: 'ADD_CONTRACT_OFFER';
+      partnerName: string;
+      partnerType?: ShowbizContractPartnerType;
+      partnerTier?: ShowbizContractPartnerTier;
+      roleTitle: string;
+      totalValueUsd: number;
+      termsSummary?: string;
+      signImmediately?: boolean;
+    }
+  | { type: 'REFRESH_MANAGER_REPORT' }
+  | {
+      type: 'UPDATE_STUDIO';
+      studioName?: string;
+      equipAllOwned?: boolean;
+      toggleGearQuery?: string;
+      wavTitleQuery?: string;
+      lyrics?: string;
+      mixStatus?: 'raw' | 'mixed';
+      masterStatus?: 'unmastered' | 'mastered';
+      arrangementStatus?: 'draft' | 'arranged';
+      audioQualityScore?: number;
+    }
+  | {
+      type: 'PATCH_NEWS_SOCIAL';
+      addNewsHeadline?: string;
+      addNewsBody?: string;
+      addNewsOutlet?: string;
+      deleteNewsQuery?: string;
+      deletePostQuery?: string;
+    }
+  | {
+      type: 'UPSERT_NPC_CONTACT';
+      name: string;
+      role?: string;
+      handle?: string;
+      followers?: number;
+    };
 
 interface ApplyFixResult {
   region: ShowbizRegionId;
@@ -105,6 +201,9 @@ interface ApplyFixResult {
   summaryLabel: string;
   executedActions: FixActionId[];
   executedStructuredActions: StructuredFixAction['type'][];
+  diffs: string[];
+  managerReportText?: string;
+  snapshotCreated: boolean;
   contactsBefore: number;
   contactsAfter: number;
   deletedContactNames: string[];
@@ -128,7 +227,7 @@ interface ApplyFixResult {
 interface AiFixPlanPayload {
   mode?: 'repair' | 'diagnose_only' | 'out_of_scope' | string;
   actions?: string[];
-  structuredActions?: Array<{ type?: string; names?: unknown }>;
+  structuredActions?: Array<Record<string, unknown>>;
   targetRegion?: string | null;
   identified?: string;
   reply?: string;
@@ -153,12 +252,22 @@ const VALID_REGION_SET = new Set<ShowbizRegionId>(
   SHOWBIZ_REGION_OPTIONS.map((o) => o.id),
 );
 
+const VALID_CONTRACT_STATUS_SET = new Set<ShowbizContractStatus>([
+  'offer',
+  'negotiating',
+  'active',
+  'completed',
+  'declined',
+  'cancelled',
+]);
+
 const FIX_CHAT_QUICK_PROMPTS = [
+  'Đồng bộ Billboard, Spotify, YouTube, Báo chí & Doanh thu 1 lượt',
+  'Cập nhật & xuất báo cáo lịch trống gửi Quản lý',
+  'Lắp hết thiết bị đã mua vào Phòng thu Studio & sửa sao kê mua đồ',
   'Lọc sạch tên rác & đồ vật trong danh bạ',
-  'Đồng bộ lại nghệ sĩ thật từ truyện',
   'Sửa hết các cảnh báo chấm than vàng giúp mình',
-  'Spotify đang 0/100 và BXH chưa đủ 100 vị trí',
-  'Tin tức toàn xoay quanh Main & lỗi tiền tệ',
+  'Hoàn tác lần sửa gần nhất của trợ lý',
 ];
 
 function buildWelcomeFixMessage(
@@ -172,8 +281,8 @@ function buildWelcomeFixMessage(
     role: 'assistant',
     text:
       issueCount > 0
-        ? `Xin chào! Trợ lý đang theo dõi bối cảnh ${regionShort} (${contactsCount} liên hệ, ${blockedCount} tên đã chặn, ${issueCount} cảnh báo). Bạn có thể yêu cầu trực tiếp như "xóa Lexus LX, Wav LAB", "lọc sạch tên rác trong danh bạ", "đồng bộ nghệ sĩ thật từ truyện" hoặc "sửa hết cảnh báo" — mình sẽ thực thi trực tiếp vào state game và lưu vĩnh viễn.`
-        : `Xin chào! Bối cảnh ${regionShort} đang ổn định (${contactsCount} liên hệ, ${blockedCount} tên đã chặn, 0 cảnh báo). Bạn có thể nhắn bất kỳ yêu cầu sửa danh bạ, chặn tên rác, đồng bộ nghệ sĩ, BXH hay tin tức — lịch sử chat sẽ luôn được lưu lại.`,
+        ? `Xin chào! Trợ lý có 2 chế độ: Chẩn đoán (phân tích, đề xuất) và Can thiệp trực tiếp (sửa thẳng vào state/save: Showbiz, Billboard, Spotify/YouTube, Ngân hàng/Royalty, MXH, Báo chí, NPC, Hợp đồng, Báo cáo Quản lý, Phòng thu Studio & Lyric — luôn tạo snapshot Hoàn tác kèm báo cáo Cũ → Mới). Hiện bối cảnh ${regionShort} có ${contactsCount} liên hệ, ${blockedCount} tên chặn, ${issueCount} cảnh báo.`
+        : `Xin chào! Bối cảnh ${regionShort} đang ổn định (${contactsCount} liên hệ, ${blockedCount} tên chặn, 0 cảnh báo). Ở chế độ Can thiệp trực tiếp, bạn có thể ra lệnh chỉnh số liệu Showbiz, đồng bộ Billboard → Doanh thu, cập nhật hợp đồng/báo cáo quản lý, sửa phòng thu/lyric hoặc nhắn "Hoàn tác" bất cứ lúc nào.`,
     badges: [
       regionShort,
       `${contactsCount} liên hệ`,
@@ -181,6 +290,16 @@ function buildWelcomeFixMessage(
     ],
     createdAt: Date.now(),
   };
+}
+
+function toSafeFiniteNumber(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const cleaned = val.replace(/[$,\s]/g, '');
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
 }
 
 function parseStructuredActionsFromPayload(
@@ -205,6 +324,173 @@ function parseStructuredActionsFromPayload(
       out.push({ type: 'CLEAN_NON_ARTISTS' });
     } else if (kind === 'SYNC_ACTIVE_ARTISTS') {
       out.push({ type: 'SYNC_ACTIVE_ARTISTS' });
+    } else if (kind === 'SYNC_BILLBOARD_ECOSYSTEM') {
+      out.push({
+        type: 'SYNC_BILLBOARD_ECOSYSTEM',
+        refreshCharts: Boolean(item.refreshCharts),
+      });
+    } else if (kind === 'SET_CREATOR_STATS') {
+      const instaFollowers = toSafeFiniteNumber(item.instaFollowers);
+      const youtubeSubscribers = toSafeFiniteNumber(item.youtubeSubscribers);
+      const spotifyMonthlyListeners = toSafeFiniteNumber(
+        item.spotifyMonthlyListeners,
+      );
+      if (
+        instaFollowers !== undefined ||
+        youtubeSubscribers !== undefined ||
+        spotifyMonthlyListeners !== undefined
+      ) {
+        out.push({
+          type: 'SET_CREATOR_STATS',
+          instaFollowers,
+          youtubeSubscribers,
+          spotifyMonthlyListeners,
+        });
+      }
+    } else if (kind === 'SET_FINANCE') {
+      const personalBalanceUsd = toSafeFiniteNumber(item.personalBalanceUsd);
+      const companyBalanceUsd = toSafeFiniteNumber(item.companyBalanceUsd);
+      const deltaPersonalUsd = toSafeFiniteNumber(item.deltaPersonalUsd);
+      const repairPurchaseSigns = Boolean(item.repairPurchaseSigns);
+      if (
+        personalBalanceUsd !== undefined ||
+        companyBalanceUsd !== undefined ||
+        deltaPersonalUsd !== undefined ||
+        repairPurchaseSigns
+      ) {
+        out.push({
+          type: 'SET_FINANCE',
+          personalBalanceUsd,
+          companyBalanceUsd,
+          deltaPersonalUsd,
+          note: typeof item.note === 'string' ? item.note.trim().slice(0, 140) : undefined,
+          repairPurchaseSigns,
+        });
+      }
+    } else if (kind === 'UPDATE_RELEASE') {
+      const titleQuery = String(item.titleQuery || item.title || '').trim();
+      if (titleQuery) {
+        out.push({
+          type: 'UPDATE_RELEASE',
+          titleQuery,
+          billboardRank: toSafeFiniteNumber(item.billboardRank),
+          spotifyStreams: toSafeFiniteNumber(item.spotifyStreams),
+          viewsCount: toSafeFiniteNumber(item.viewsCount),
+          royaltyEarnedUsd: toSafeFiniteNumber(item.royaltyEarnedUsd),
+          lyrics: typeof item.lyrics === 'string' ? item.lyrics : undefined,
+          audioQualityScore: toSafeFiniteNumber(item.audioQualityScore),
+          autoSyncEcosystem:
+            item.autoSyncEcosystem === undefined
+              ? true
+              : Boolean(item.autoSyncEcosystem),
+        });
+      }
+    } else if (kind === 'UPDATE_CONTRACT') {
+      const partnerQuery = String(
+        item.partnerQuery || item.partnerName || item.title || '',
+      ).trim();
+      const rawStatus = String(item.status || '').trim().toLowerCase() as ShowbizContractStatus;
+      const status = VALID_CONTRACT_STATUS_SET.has(rawStatus)
+        ? rawStatus
+        : undefined;
+      const totalValueUsd = toSafeFiniteNumber(item.totalValueUsd);
+      const progressPct = toSafeFiniteNumber(item.progressPct);
+      if (
+        partnerQuery &&
+        (status || totalValueUsd !== undefined || progressPct !== undefined)
+      ) {
+        out.push({
+          type: 'UPDATE_CONTRACT',
+          partnerQuery,
+          status,
+          totalValueUsd,
+          progressPct,
+        });
+      }
+    } else if (kind === 'ADD_CONTRACT_OFFER') {
+      const partnerName = String(item.partnerName || '').trim();
+      const roleTitle = String(item.roleTitle || 'Hợp tác âm nhạc / Đại diện').trim();
+      const totalValueUsd = toSafeFiniteNumber(item.totalValueUsd) ?? 35_000;
+      if (partnerName) {
+        out.push({
+          type: 'ADD_CONTRACT_OFFER',
+          partnerName,
+          partnerType: (item.partnerType as ShowbizContractPartnerType) || 'artist_collab',
+          partnerTier: (item.partnerTier as ShowbizContractPartnerTier) || 'mid_tier',
+          roleTitle,
+          totalValueUsd,
+          termsSummary:
+            typeof item.termsSummary === 'string' ? item.termsSummary : undefined,
+          signImmediately: Boolean(item.signImmediately),
+        });
+      }
+    } else if (kind === 'REFRESH_MANAGER_REPORT') {
+      out.push({ type: 'REFRESH_MANAGER_REPORT' });
+    } else if (kind === 'UPDATE_STUDIO') {
+      out.push({
+        type: 'UPDATE_STUDIO',
+        studioName:
+          typeof item.studioName === 'string' ? item.studioName.trim() : undefined,
+        equipAllOwned: Boolean(item.equipAllOwned),
+        toggleGearQuery:
+          typeof item.toggleGearQuery === 'string'
+            ? item.toggleGearQuery.trim()
+            : undefined,
+        wavTitleQuery:
+          typeof item.wavTitleQuery === 'string'
+            ? item.wavTitleQuery.trim()
+            : undefined,
+        lyrics: typeof item.lyrics === 'string' ? item.lyrics : undefined,
+        mixStatus:
+          item.mixStatus === 'raw' || item.mixStatus === 'mixed'
+            ? item.mixStatus
+            : undefined,
+        masterStatus:
+          item.masterStatus === 'unmastered' || item.masterStatus === 'mastered'
+            ? item.masterStatus
+            : undefined,
+        arrangementStatus:
+          item.arrangementStatus === 'draft' ||
+          item.arrangementStatus === 'arranged'
+            ? item.arrangementStatus
+            : item.arrangementStatus === 'full_production'
+              ? 'arranged'
+              : undefined,
+        audioQualityScore: toSafeFiniteNumber(item.audioQualityScore),
+      });
+    } else if (kind === 'PATCH_NEWS_SOCIAL') {
+      out.push({
+        type: 'PATCH_NEWS_SOCIAL',
+        addNewsHeadline:
+          typeof item.addNewsHeadline === 'string'
+            ? item.addNewsHeadline.trim()
+            : undefined,
+        addNewsBody:
+          typeof item.addNewsBody === 'string' ? item.addNewsBody.trim() : undefined,
+        addNewsOutlet:
+          typeof item.addNewsOutlet === 'string'
+            ? item.addNewsOutlet.trim()
+            : undefined,
+        deleteNewsQuery:
+          typeof item.deleteNewsQuery === 'string'
+            ? item.deleteNewsQuery.trim()
+            : undefined,
+        deletePostQuery:
+          typeof item.deletePostQuery === 'string'
+            ? item.deletePostQuery.trim()
+            : undefined,
+      });
+    } else if (kind === 'UPSERT_NPC_CONTACT') {
+      const name = String(item.name || '').trim();
+      if (name.length >= 2) {
+        out.push({
+          type: 'UPSERT_NPC_CONTACT',
+          name,
+          role: typeof item.role === 'string' ? item.role.trim() : undefined,
+          handle: typeof item.handle === 'string' ? item.handle.trim() : undefined,
+          followers: toSafeFiniteNumber(item.followers),
+        });
+      }
     }
   }
   return out;
@@ -346,6 +632,18 @@ function detectExplicitRegionSwitch(raw: string): ShowbizRegionId | null {
   return null;
 }
 
+function parseCompactAmountToken(raw: string): number | undefined {
+  const m = raw.trim().match(/^(\d+(?:[.,]\d+)?)\s*([kmb]|triệu|trieu|nghìn|nghin|tỷ|ty)?$/i);
+  if (!m) return undefined;
+  const num = Number(m[1].replace(/,/g, '.'));
+  if (!Number.isFinite(num)) return undefined;
+  const unit = (m[2] || '').toLowerCase();
+  if (unit === 'k' || unit === 'nghìn' || unit === 'nghin') return Math.round(num * 1_000);
+  if (unit === 'm' || unit === 'triệu' || unit === 'trieu') return Math.round(num * 1_000_000);
+  if (unit === 'b' || unit === 'tỷ' || unit === 'ty') return Math.round(num * 1_000_000_000);
+  return Math.round(num);
+}
+
 function inferFixActionsFromUserText(
   text: string,
   liveDiags: ShowbizDiagnosticItem[],
@@ -356,11 +654,33 @@ function inferFixActionsFromUserText(
   labels: string[];
   explicitRegion: ShowbizRegionId | null;
   isStatusOnly: boolean;
+  isUndoRequest: boolean;
+  forceDirectApply: boolean;
   wantsRepair: boolean;
   mentionsMelon: boolean;
 } {
   const lower = text.toLowerCase();
   const explicitRegion = detectExplicitRegionSwitch(text);
+  const isUndoRequest =
+    /(hoàn\s+tác|undo|quay\s+lại\s+lần\s+sửa|khôi\s+phục\s+trước\s+khi\s+sửa|hủy\s+lần\s+sửa)/i.test(
+      lower,
+    );
+  const forceDirectApply =
+    /(áp\s+dụng\s+trực\s+tiếp|can\s+thiệp\s+trực\s+tiếp|sửa\s+ngay|sửa\s+thẳng|chỉnh\s+trực\s+tiếp|thực\s+thi\s+ngay)/i.test(
+      lower,
+    );
+  const mentionsBillboardSync =
+    /(billboard|royalty|bản\s+quyền|991|kẹt\s+doanh\s+thu|đồng\s+bộ\s+1\s+lượt|đồng\s+bộ\s+showbiz|lọt\s+top\s+100|thăng\s+hạng)/i.test(
+      lower,
+    );
+  const mentionsManagerReport =
+    /(báo\s+lại\s+quản\s+lý|báo\s+cáo\s+quản\s+lý|lịch\s+trống|báo\s+lịch|tổng\s+hợp\s+hợp\s+đồng)/i.test(
+      lower,
+    );
+  const mentionsStudioRepair =
+    /(phòng\s+thu|studio|lắp\s+thiết\s+bị|lắp\s+mic|cộng\s+ngược\s+tiền|sao\s+kê\s+mua\s+đồ|mua\s+đồ\s+studio)/i.test(
+      lower,
+    );
   const mentionsYellowWarn =
     /(chấm than|cảnh báo|vàng|chưa đủ 100|0\/100|20\/100|30\/100|thiếu vị trí|bù đủ|lấp đủ|sửa hết|fix hết|xử lý hết|toàn bộ|tất cả)/i.test(
       lower,
@@ -372,7 +692,7 @@ function inferFixActionsFromUserText(
   const mentionsForeign =
     /(ngoại lai|lạc vùng|nghệ sĩ việt|lạc hệ|nhiễu)/i.test(lower);
   const mentionsCleanJunkContacts =
-    /(lọc\s+sạch|lọc\s+tên\s+rác|tên\s+rác|đồ\s+vật|tên\s+xe|phòng\s+thu|không\s+phải\s+người|dọn\s+danh\s+bạ|dọn\s+rác|rác\s+trong\s+danh\s+bạ|tên\s+lạ)/i.test(
+    /(lọc\s+sạch|lọc\s+tên\s+rác|tên\s+rác|đồ\s+vật|tên\s+xe|không\s+phải\s+người|dọn\s+danh\s+bạ|dọn\s+rác|rác\s+trong\s+danh\s+bạ|tên\s+lạ)/i.test(
       lower,
     );
   const mentionsSyncArtists =
@@ -380,8 +700,10 @@ function inferFixActionsFromUserText(
       lower,
     );
   const mentionsDeleteContactVerb =
-    /(xóa|xoá|gỡ|bỏ|delete|remove)/i.test(lower) && !/(lịch\s+sử\s+chat)/i.test(lower);
-  const mentionsBlockVerb = /(chặn|block|cấm\s+thêm\s+lại|không\s+cho\s+hiện\s+lại)/i.test(lower);
+    /(xóa|xoá|gỡ|bỏ|delete|remove)/i.test(lower) &&
+    !/(lịch\s+sử\s+chat|bài\s+báo|tin\s+tức|bài\s+đăng|hợp\s+đồng)/i.test(lower);
+  const mentionsBlockVerb =
+    /(chặn|block|cấm\s+thêm\s+lại|không\s+cho\s+hiện\s+lại)/i.test(lower);
   const mentionsMelon = /(melon|k-?pop|hàn quốc|han quoc)/i.test(lower);
   const mentionsSpotify = /(spotify|viral 50|global 100|0\/100)/i.test(lower);
   const mentionsCharts =
@@ -393,17 +715,85 @@ function inferFixActionsFromUserText(
       lower,
     );
   const explicitFixVerb =
-    /(sửa|fix|vá|khởi tạo|bù đủ|lấp đủ|đồng bộ|làm sạch|lọc|dọn|xóa|xoá|chặn|block|tái thiết lập|reset|chỉnh lại|cập nhật lại|xử lý)/i.test(
+    /(sửa|fix|vá|khởi tạo|bù đủ|lấp đủ|đồng bộ|làm sạch|lọc|dọn|xóa|xoá|chặn|block|tái thiết lập|reset|chỉnh|đặt|set|cập nhật|xử lý|ký|hủy|từ chối|lắp|xuất\s+báo\s+cáo|áp\s+dụng)/i.test(
       lower,
     );
   const asksExplainOnly =
-    /(giải thích|tại sao|vì sao|là gì|xem lại trạng thái|kiểm tra xem|ổn chưa|còn lỗi gì)/i.test(
+    /(giải thích|tại sao|vì sao|là gì|xem lại trạng thái|kiểm tra|chẩn đoán|ổn chưa|còn lỗi gì)/i.test(
       lower,
-    ) && !explicitFixVerb;
+    ) && !explicitFixVerb && !forceDirectApply;
 
   const structuredActions: StructuredFixAction[] = [];
   const actions: FixActionId[] = [];
   const labels: string[] = [];
+
+  if (mentionsBillboardSync) {
+    structuredActions.push({
+      type: 'SYNC_BILLBOARD_ECOSYSTEM',
+      refreshCharts: true,
+    });
+    labels.push(
+      'Đồng bộ toàn hệ sinh thái Billboard → Distro, Spotify, YouTube, Báo chí, MXH & Ngân hàng',
+    );
+  }
+
+  if (mentionsManagerReport) {
+    structuredActions.push({ type: 'REFRESH_MANAGER_REPORT' });
+    labels.push('Cập nhật & xuất báo cáo lịch trống gửi Quản lý từ state');
+  }
+
+  if (mentionsStudioRepair) {
+    const wantsEquipAll = /(lắp\s+hết|lắp\s+toàn\s+bộ|trang\s+bị\s+hết|lắp\s+thiết\s+bị|lắp\s+mic)/i.test(lower);
+    const wantsTxRepair = /(cộng\s+ngược|sao\s+kê|mua\s+đồ|tiền)/i.test(lower);
+    if (wantsEquipAll) {
+      structuredActions.push({ type: 'UPDATE_STUDIO', equipAllOwned: true });
+      labels.push('Lắp toàn bộ thiết bị đã sở hữu vào Phòng thu Studio');
+    }
+    if (wantsTxRepair) {
+      structuredActions.push({ type: 'SET_FINANCE', repairPurchaseSigns: true });
+      labels.push('Sửa dấu giao dịch mua đồ Studio/BĐS/Xe bị ghi dương');
+    }
+  }
+
+  // Bắt lệnh đặt số dư cá nhân trực tiếp (VD: "đặt số dư cá nhân 500000" hoặc "set tiền mặt 250k")
+  const balMatch = text.match(
+    /(?:đặt|chỉnh|set|sửa)\s+(?:số\s+dư(?:\s+cá\s+nhân)?|tiền\s+mặt|tk\s+cá\s+nhân|ngân\s+hàng)\s*(?:thành|=|về|là)?\s*\$?([\d.,]+\s*(?:[kmb]|triệu|trieu|nghìn|nghin|tỷ|ty)?)/i,
+  );
+  if (balMatch?.[1]) {
+    const amt = parseCompactAmountToken(balMatch[1]);
+    if (amt !== undefined && amt >= 0) {
+      structuredActions.push({
+        type: 'SET_FINANCE',
+        personalBalanceUsd: amt,
+        note: 'Điều chỉnh trực tiếp bởi Trợ lý sửa lỗi',
+      });
+      labels.push(`Đặt số dư cá nhân thành ${formatUsdStandard(amt)}`);
+    }
+  }
+
+  // Bắt lệnh cập nhật trạng thái hợp đồng trực tiếp (VD: "ký hợp đồng Nike", "từ chối hợp đồng Dior", "hủy hợp đồng Gucci")
+  const contractCmd = text.match(
+    /(ký|chấp\s+nhận|kích\s+hoạt|từ\s+chối|hủy|huỷ|hoàn\s+thành)\s+(?:hợp\s+đồng|lời\s+mời|kèo)\s+["“”']?([^"“”'\n,.]{2,48})["“”']?/i,
+  );
+  if (contractCmd?.[1] && contractCmd?.[2]) {
+    const verb = contractCmd[1].toLowerCase();
+    const targetPartner = contractCmd[2].trim();
+    const nextStatus: ShowbizContractStatus = /(từ\s+chối)/i.test(verb)
+      ? 'declined'
+      : /(hủy|huỷ)/i.test(verb)
+        ? 'cancelled'
+        : /(hoàn\s+thành)/i.test(verb)
+          ? 'completed'
+          : 'active';
+    structuredActions.push({
+      type: 'UPDATE_CONTRACT',
+      partnerQuery: targetPartner,
+      status: nextStatus,
+    });
+    labels.push(
+      `Cập nhật hợp đồng "${targetPartner}" → ${getContractStatusLabel(nextStatus)}`,
+    );
+  }
 
   if (mentionsDeleteContactVerb || mentionsBlockVerb) {
     const targetNames = extractExplicitNamesFromCommand(text, existingContacts);
@@ -454,7 +844,7 @@ function inferFixActionsFromUserText(
     actions.push(activeWarnIds.length > 0 ? 'all' : 'resync_charts_100');
     actions.push('resync_charts_100', 'spotify_missing');
   }
-  if (mentionsCharts) {
+  if (mentionsCharts && !mentionsBillboardSync) {
     labels.push(
       mentionsMelon
         ? 'BXH 1–100 & nguồn chart Melon · Hàn Quốc / chống ưu tiên Main'
@@ -469,18 +859,21 @@ function inferFixActionsFromUserText(
     labels.push('Nghệ sĩ / kênh / bài đăng ngoại lai lệch khu vực');
     actions.push('filter_foreign_artists');
   }
-  if (mentionsCurrency) {
+  if (mentionsCurrency && !balMatch) {
     labels.push('Định dạng tiền tệ, số dư âm/NaN & đồng bộ tài sản cá nhân');
     actions.push('fix_skewed_data');
   }
-  if (mentionsNews) {
+  if (mentionsNews && !mentionsBillboardSync) {
     labels.push('Tin tức Showbiz & Trending quá xoay quanh Main');
     actions.push('reset_world_news');
   }
 
   const wantsRepair =
     !isStatusOnly &&
-    (explicitFixVerb || actions.length > 0 || structuredActions.length > 0);
+    (forceDirectApply ||
+      explicitFixVerb ||
+      actions.length > 0 ||
+      structuredActions.length > 0);
 
   return {
     actions: Array.from(new Set(actions)),
@@ -488,6 +881,8 @@ function inferFixActionsFromUserText(
     labels,
     explicitRegion,
     isStatusOnly,
+    isUndoRequest,
+    forceDirectApply,
     wantsRepair,
     mentionsMelon,
   };
@@ -496,6 +891,8 @@ function inferFixActionsFromUserText(
 export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
   React.memo(({ open, onClose, state, phone, onUpdatePhone, onShowBanner }) => {
     const [tab, setTab] = useState<'diagnostics' | 'calibrate'>('diagnostics');
+    const [assistantMode, setAssistantMode] =
+      useState<AssistantOperationMode>('apply');
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [chatInput, setChatInput] = useState('');
     const [chatBusy, setChatBusy] = useState(false);
@@ -579,6 +976,50 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
         assistantChatHistory: [],
       }));
       onShowBanner?.('Đã xóa lịch sử chat Trợ lý sửa lỗi Showbiz.', 'info');
+    };
+
+    const handleUndoLastAssistantFix = (silentChat?: boolean) => {
+      const snap = phone.assistantUndoSnapshot;
+      if (!snap) {
+        onShowBanner?.(
+          'Chưa có snapshot nào để hoàn tác (trợ lý chưa can thiệp trực tiếp lần nào).',
+          'err',
+        );
+        return false;
+      }
+      let restoredLabel = snap.label;
+      let revertedDiffs = snap.diffs || [];
+      onUpdatePhone((prev) => {
+        const res = restoreAssistantUndoSnapshot(prev);
+        if (!res.ok) return prev;
+        restoredLabel = res.snapshotLabel;
+        revertedDiffs = res.restoredDiffs;
+        return normalizeShowbizPhoneState(res.restoredPhone);
+      });
+      if (!silentChat) {
+        appendPersistedChatMessages([
+          {
+            id: `a_undo_${Date.now()}`,
+            role: 'assistant',
+            text: [
+              `• Đã hoàn tác thành công lần can thiệp: "${restoredLabel}".`,
+              revertedDiffs.length > 0
+                ? `• Các thay đổi đã khôi phục về trước khi sửa:\n${revertedDiffs
+                    .slice(0, 8)
+                    .map((d) => `  - ${d}`)
+                    .join('\n')}`
+                : '• Toàn bộ dữ liệu Showbiz Phone (ngân hàng, BXH, danh bạ, hợp đồng, phòng thu, tin tức) đã trở về trạng thái ngay trước lần sửa gần nhất.',
+            ].join('\n'),
+            badges: ['Hoàn tác thành công', 'Đã khôi phục snapshot'],
+            createdAt: Date.now(),
+          },
+        ]);
+      }
+      onShowBanner?.(
+        `Đã hoàn tác lần sửa của trợ lý ("${restoredLabel}").`,
+        'info',
+      );
+      return true;
     };
 
     const secondaryRuntime = useMemo(
@@ -698,12 +1139,15 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           let cleanedNonArtistsCount = 0;
           let syncedAddedArtistsCount = 0;
           const executedStructuredActions: StructuredFixAction['type'][] = [];
+          const diffs: string[] = [];
+          let managerReportText: string | undefined;
           let summaryLabel = `Đã áp dụng bản vá ngoài mạch truyện (${regionLabel}).`;
 
-          // 0. Thực thi các hành động có cấu trúc trực tiếp trên danh bạ & blocklist (DELETE_CONTACTS, ADD_TO_BLOCKLIST, CLEAN_NON_ARTISTS, SYNC_ACTIVE_ARTISTS)
+          // 0. Thực thi các hành động có cấu trúc trực tiếp trên toàn bộ state Showbiz
           for (const sAct of structuredActions) {
             if (sAct.type === 'DELETE_CONTACTS' || sAct.type === 'ADD_TO_BLOCKLIST') {
               executedStructuredActions.push(sAct.type);
+              const beforeLen = (next.contacts || []).length;
               const targetNames = sAct.names || [];
               const matchedContacts = (next.contacts || []).filter((c) =>
                 targetNames.some((tName) => matchContactByTargetName(c, tName)),
@@ -747,6 +1191,9 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                 groups: nextGroups,
                 blockedShowbizNames: nextBlocked,
               };
+              diffs.push(
+                `Danh bạ: ${beforeLen} → ${remainingContacts.length} liên hệ (xóa/chặn: ${targetNames.slice(0, 5).join(', ')})`,
+              );
             } else if (sAct.type === 'CLEAN_NON_ARTISTS') {
               executedStructuredActions.push('CLEAN_NON_ARTISTS');
               const blockedSetNow = buildBlockedShowbizKeySet(
@@ -792,8 +1239,14 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                     }
                   : {}),
               };
+              if (removedNow > 0 || beforeP !== cleanP.posts.length) {
+                diffs.push(
+                  `Lọc rác: Danh bạ ${beforeC} → ${cleanC.contacts.length} · MXH ${beforeP} → ${cleanP.posts.length}`,
+                );
+              }
             } else if (sAct.type === 'SYNC_ACTIVE_ARTISTS') {
               executedStructuredActions.push('SYNC_ACTIVE_ARTISTS');
+              const beforeC = (next.contacts || []).length;
               const synced = syncShowbizContactsFromCurrentSave(state, next);
               syncedAddedArtistsCount += synced.addedCount;
               cleanedNonArtistsCount += synced.removedJunkCount;
@@ -805,6 +1258,542 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                 assistantChatHistory:
                   prev.assistantChatHistory ?? next.assistantChatHistory,
               };
+              diffs.push(
+                `Đồng bộ NPC nghệ sĩ: ${beforeC} → ${next.contacts.length} liên hệ (+${synced.addedCount} mới)`,
+              );
+            } else if (sAct.type === 'SYNC_BILLBOARD_ECOSYSTEM') {
+              executedStructuredActions.push('SYNC_BILLBOARD_ECOSYSTEM');
+              const syncRes = syncShowbizEcosystemFull(state, next, {
+                refreshCharts: Boolean(sAct.refreshCharts),
+                reason: 'assistant_direct_sync',
+              });
+              next = syncRes.nextPhone;
+              if (syncRes.changes.length > 0) {
+                for (const c of syncRes.changes.slice(0, 6)) {
+                  diffs.push(c);
+                }
+              } else {
+                diffs.push(
+                  `Đồng bộ hệ sinh thái Billboard → Distro/Spotify/YT/News/Bank: ${syncRes.summary}`,
+                );
+              }
+            } else if (sAct.type === 'SET_CREATOR_STATS') {
+              executedStructuredActions.push('SET_CREATOR_STATS');
+              const prevS = next.creatorStats || {
+                instaFollowers: fame.instaFollowers,
+                youtubeSubscribers: fame.youtubeSubscribers,
+                spotifyMonthlyListeners: fame.spotifyMonthlyListeners,
+                lastSyncedAt: now,
+              };
+              const nextIg =
+                sAct.instaFollowers !== undefined
+                  ? Math.max(0, Math.round(sAct.instaFollowers))
+                  : prevS.instaFollowers;
+              const nextYt =
+                sAct.youtubeSubscribers !== undefined
+                  ? Math.max(0, Math.round(sAct.youtubeSubscribers))
+                  : prevS.youtubeSubscribers;
+              const nextSp =
+                sAct.spotifyMonthlyListeners !== undefined
+                  ? Math.max(0, Math.round(sAct.spotifyMonthlyListeners))
+                  : prevS.spotifyMonthlyListeners || 0;
+              if (nextIg !== prevS.instaFollowers) {
+                diffs.push(
+                  `Instagram: ${formatCompactCountDot(prevS.instaFollowers)} → ${formatCompactCountDot(nextIg)}`,
+                );
+              }
+              if (nextYt !== prevS.youtubeSubscribers) {
+                diffs.push(
+                  `YouTube Subs: ${formatCompactCountDot(prevS.youtubeSubscribers)} → ${formatCompactCountDot(nextYt)}`,
+                );
+              }
+              if (nextSp !== (prevS.spotifyMonthlyListeners || 0)) {
+                diffs.push(
+                  `Spotify Listeners: ${formatCompactCountDot(prevS.spotifyMonthlyListeners || 0)} → ${formatCompactCountDot(nextSp)}`,
+                );
+              }
+              next = {
+                ...next,
+                manualStatsOverride: {
+                  instaFollowers: nextIg,
+                  youtubeSubscribers: nextYt,
+                  spotifyMonthlyListeners: nextSp,
+                },
+                creatorStats: {
+                  ...prevS,
+                  instaFollowers: nextIg,
+                  youtubeSubscribers: nextYt,
+                  spotifyMonthlyListeners: nextSp,
+                  lastSyncedAt: now,
+                },
+              };
+            } else if (sAct.type === 'SET_FINANCE') {
+              executedStructuredActions.push('SET_FINANCE');
+              const econ = ensureShowbizEconomyState(state, next);
+              let nextPersonal = econ.personalBalanceUsd;
+              let nextCompany = econ.companyBalanceUsd;
+              let nextTxs = [...(econ.transactions || [])];
+
+              if (sAct.repairPurchaseSigns) {
+                let fixedSignCount = 0;
+                nextTxs = nextTxs.map((tx) => {
+                  const isSpendType =
+                    tx.type === 'expense' ||
+                    tx.type === 'business_invest' ||
+                    tx.type === 'trade_buy';
+                  if (
+                    isSpendType &&
+                    tx.amountUsd > 0 &&
+                    /^mua\s+/i.test((tx.title || '').trim())
+                  ) {
+                    fixedSignCount += 1;
+                    return { ...tx, amountUsd: -Math.abs(tx.amountUsd) };
+                  }
+                  return tx;
+                });
+                if (fixedSignCount > 0) {
+                  diffs.push(
+                    `Sao kê mua đồ Studio/Tài sản: đã sửa ${fixedSignCount} giao dịch bị ghi dấu dương (+) → dấu trừ (-)`,
+                  );
+                } else {
+                  diffs.push(
+                    'Sao kê mua đồ Studio/Tài sản: đã kiểm tra, toàn bộ giao dịch ghi dấu trừ chuẩn.',
+                  );
+                }
+              }
+
+              if (sAct.personalBalanceUsd !== undefined) {
+                const prevBal = nextPersonal;
+                nextPersonal = Math.max(0, Number(sAct.personalBalanceUsd.toFixed(2)));
+                diffs.push(
+                  `TK Cá nhân: ${formatUsdStandard(prevBal)} → ${formatUsdStandard(nextPersonal)}`,
+                );
+                const diffAmt = Number((nextPersonal - prevBal).toFixed(2));
+                if (Math.abs(diffAmt) >= 1) {
+                  nextTxs = [
+                    {
+                      id: `sb_tx_fix_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                      account: 'personal' as const,
+                      type: (diffAmt >= 0 ? 'income' : 'expense') as 'income' | 'expense',
+                      title: sAct.note || 'Điều chỉnh số dư trực tiếp (Trợ lý sửa lỗi)',
+                      amountUsd: diffAmt,
+                      note: `Cũ: ${formatUsdStandard(prevBal)} → Mới: ${formatUsdStandard(nextPersonal)}`,
+                      createdAt: now,
+                    },
+                    ...nextTxs,
+                  ].slice(0, 120);
+                }
+              } else if (sAct.deltaPersonalUsd !== undefined && sAct.deltaPersonalUsd !== 0) {
+                const prevBal = nextPersonal;
+                nextPersonal = Math.max(
+                  0,
+                  Number((prevBal + sAct.deltaPersonalUsd).toFixed(2)),
+                );
+                diffs.push(
+                  `TK Cá nhân: ${formatUsdStandard(prevBal)} → ${formatUsdStandard(nextPersonal)} (${sAct.deltaPersonalUsd > 0 ? '+' : ''}${formatUsdStandard(sAct.deltaPersonalUsd)})`,
+                );
+                nextTxs = [
+                  {
+                    id: `sb_tx_fix_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                    account: 'personal' as const,
+                    type: (sAct.deltaPersonalUsd >= 0 ? 'income' : 'expense') as 'income' | 'expense',
+                    title: sAct.note || 'Điều chỉnh số dư trực tiếp (Trợ lý sửa lỗi)',
+                    amountUsd: sAct.deltaPersonalUsd,
+                    createdAt: now,
+                  },
+                  ...nextTxs,
+                ].slice(0, 120);
+              }
+
+              if (sAct.companyBalanceUsd !== undefined) {
+                const prevComp = nextCompany;
+                nextCompany = Math.max(0, Number(sAct.companyBalanceUsd.toFixed(2)));
+                diffs.push(
+                  `TK Công ty: ${formatUsdStandard(prevComp)} → ${formatUsdStandard(nextCompany)}`,
+                );
+              }
+
+              next = {
+                ...next,
+                economy: {
+                  ...econ,
+                  personalBalanceUsd: nextPersonal,
+                  companyBalanceUsd: nextCompany,
+                  transactions: nextTxs,
+                },
+              };
+            } else if (sAct.type === 'UPDATE_RELEASE') {
+              executedStructuredActions.push('UPDATE_RELEASE');
+              const qNorm = normalizeCharacterKey(sAct.titleQuery);
+              const releases = [...(next.musicReleases || [])];
+              const targetIdx = releases.findIndex((r) => {
+                const rk = normalizeCharacterKey(r.title);
+                return (
+                  rk === qNorm ||
+                  rk.includes(qNorm) ||
+                  qNorm.includes(rk) ||
+                  r.title.toLowerCase().includes(sAct.titleQuery.toLowerCase())
+                );
+              });
+              if (targetIdx >= 0) {
+                const oldRel = releases[targetIdx];
+                const nextRel = { ...oldRel };
+                if (sAct.billboardRank !== undefined) {
+                  const safeRank = Math.max(1, Math.min(100, Math.round(sAct.billboardRank)));
+                  diffs.push(
+                    `Billboard "${oldRel.title}": ${oldRel.billboardCurrentRank ? `#${oldRel.billboardCurrentRank}` : 'Chưa xếp hạng'} → #${safeRank}`,
+                  );
+                  nextRel.billboardCurrentRank = safeRank;
+                  nextRel.billboardPeakRank = oldRel.billboardPeakRank
+                    ? Math.min(oldRel.billboardPeakRank, safeRank)
+                    : safeRank;
+                  // Cập nhật trực tiếp vị trí trên BXH Billboard Hot 100
+                  const econ = ensureShowbizEconomyState(state, next);
+                  const bb = [...(econ.billboard || [])];
+                  const existingBbIdx = bb.findIndex(
+                    (e) =>
+                      normalizeCharacterKey(e.title) ===
+                      normalizeCharacterKey(oldRel.title),
+                  );
+                  const entry: ShowbizMusicChartEntry = existingBbIdx >= 0
+                    ? {
+                        ...bb[existingBbIdx],
+                        prevRank: bb[existingBbIdx].rank,
+                        rank: safeRank,
+                        peakRank: Math.min(bb[existingBbIdx].peakRank, safeRank),
+                        isStoryArtist: true,
+                      }
+                    : {
+                        id: `bb_fix_${oldRel.id}_${now}`,
+                        board: 'billboard',
+                        rank: safeRank,
+                        prevRank: Math.min(100, safeRank + 8),
+                        peakRank: safeRank,
+                        weeksOnChart: 1,
+                        title: oldRel.title,
+                        artist: mc.name,
+                        streamsLabel: `${formatCompactCountDot(Math.max(500_000, oldRel.spotifyStreams || 0))} streams`,
+                        trendScore: Math.max(55, 102 - safeRank),
+                        isStoryArtist: true,
+                      };
+                  const withoutOld = bb.filter((_, idx) => idx !== existingBbIdx);
+                  withoutOld.splice(Math.min(safeRank - 1, withoutOld.length), 0, entry);
+                  const reindexed = withoutOld.slice(0, 100).map((item, idx) => ({
+                    ...item,
+                    rank: idx + 1,
+                    peakRank: Math.min(item.peakRank || idx + 1, idx + 1),
+                  }));
+                  next = {
+                    ...next,
+                    economy: {
+                      ...econ,
+                      billboard: reindexed,
+                    },
+                  };
+                }
+                if (sAct.spotifyStreams !== undefined) {
+                  const v = Math.max(0, Math.round(sAct.spotifyStreams));
+                  diffs.push(
+                    `Spotify "${oldRel.title}": ${formatCompactCountDot(oldRel.spotifyStreams || 0)} → ${formatCompactCountDot(v)}`,
+                  );
+                  nextRel.spotifyStreams = v;
+                }
+                if (sAct.viewsCount !== undefined) {
+                  const v = Math.max(0, Math.round(sAct.viewsCount));
+                  diffs.push(
+                    `YouTube "${oldRel.title}": ${formatCompactCountDot(oldRel.viewsCount || 0)} → ${formatCompactCountDot(v)}`,
+                  );
+                  nextRel.viewsCount = v;
+                }
+                if (sAct.royaltyEarnedUsd !== undefined) {
+                  const v = Math.max(0, Number(sAct.royaltyEarnedUsd.toFixed(2)));
+                  diffs.push(
+                    `Royalty "${oldRel.title}": ${formatUsdStandard(oldRel.royaltyEarnedUsd || 0)} → ${formatUsdStandard(v)}`,
+                  );
+                  nextRel.royaltyEarnedUsd = v;
+                }
+                if (sAct.audioQualityScore !== undefined) {
+                  const v = Math.max(1, Math.min(100, Math.round(sAct.audioQualityScore)));
+                  diffs.push(
+                    `Chất lượng âm thanh "${oldRel.title}": ${oldRel.audioQualityScore ?? 70} → ${v}/100`,
+                  );
+                  nextRel.audioQualityScore = v;
+                }
+                if (sAct.lyrics !== undefined) {
+                  const oldLines = (oldRel.lyrics || '').split('\n').filter((l) => l.trim()).length;
+                  const newLines = sAct.lyrics.split('\n').filter((l) => l.trim()).length;
+                  diffs.push(
+                    `Lyric "${oldRel.title}": ${oldLines} dòng → ${newLines} dòng`,
+                  );
+                  nextRel.lyrics = sAct.lyrics;
+                }
+                releases[targetIdx] = nextRel;
+                next = { ...next, musicReleases: releases };
+                if (sAct.autoSyncEcosystem !== false) {
+                  const ecoSync = syncShowbizEcosystemFull(state, next, {
+                    refreshCharts: false,
+                    reason: 'assistant_release_sync',
+                  });
+                  next = ecoSync.nextPhone;
+                  if (ecoSync.deltaRoyaltyUsd >= 1) {
+                    diffs.push(
+                      `Giải ngân bản quyền tự động: +${formatUsdStandard(ecoSync.deltaRoyaltyUsd)} vào TK Cá nhân`,
+                    );
+                  }
+                }
+              } else {
+                diffs.push(
+                  `Không tìm thấy bài hát khớp "${sAct.titleQuery}" trong kho phát hành.`,
+                );
+              }
+            } else if (sAct.type === 'UPDATE_CONTRACT') {
+              executedStructuredActions.push('UPDATE_CONTRACT');
+              const econ = ensureShowbizEconomyState(state, next);
+              const qNorm = normalizeCharacterKey(sAct.partnerQuery);
+              const contracts = [...(econ.contracts || [])];
+              const idx = contracts.findIndex((c) => {
+                const pk = normalizeCharacterKey(c.partnerName);
+                const rk = normalizeCharacterKey(c.roleTitle);
+                return (
+                  pk.includes(qNorm) ||
+                  qNorm.includes(pk) ||
+                  rk.includes(qNorm) ||
+                  c.partnerName.toLowerCase().includes(sAct.partnerQuery.toLowerCase())
+                );
+              });
+              if (idx >= 0) {
+                const oldC = contracts[idx];
+                const updatedC = { ...oldC };
+                if (sAct.status && sAct.status !== oldC.status) {
+                  diffs.push(
+                    `Hợp đồng "${oldC.partnerName}": ${getContractStatusLabel(oldC.status)} → ${getContractStatusLabel(sAct.status)}`,
+                  );
+                  updatedC.status = sAct.status;
+                  if (sAct.status === 'active' && !updatedC.signedAt) {
+                    updatedC.signedAt = now;
+                  }
+                  if (sAct.status === 'completed') {
+                    updatedC.progressPct = 100;
+                    updatedC.completedAt = now;
+                  }
+                }
+                if (sAct.totalValueUsd !== undefined) {
+                  const val = Math.max(0, Math.round(sAct.totalValueUsd));
+                  diffs.push(
+                    `Giá trị HĐ "${oldC.partnerName}": ${formatUsdStandard(oldC.totalValueUsd)} → ${formatUsdStandard(val)}`,
+                  );
+                  updatedC.totalValueUsd = val;
+                }
+                if (sAct.progressPct !== undefined) {
+                  const pct = Math.max(0, Math.min(100, Math.round(sAct.progressPct)));
+                  diffs.push(
+                    `Tiến độ HĐ "${oldC.partnerName}": ${oldC.progressPct}% → ${pct}%`,
+                  );
+                  updatedC.progressPct = pct;
+                }
+                contracts[idx] = updatedC;
+                const nextEcon = { ...econ, contracts };
+                next = { ...next, economy: nextEcon };
+                managerReportText = buildManagerAvailabilityReport(
+                  state,
+                  next,
+                  nextEcon,
+                ).text;
+              } else {
+                diffs.push(
+                  `Không tìm thấy hợp đồng/lời mời khớp "${sAct.partnerQuery}".`,
+                );
+              }
+            } else if (sAct.type === 'ADD_CONTRACT_OFFER') {
+              executedStructuredActions.push('ADD_CONTRACT_OFFER');
+              const econ = ensureShowbizEconomyState(state, next);
+              const created = createCustomShowbizContract(state, next, econ, {
+                partnerName: sAct.partnerName,
+                partnerType: sAct.partnerType || 'artist_collab',
+                partnerTier: sAct.partnerTier || 'mid_tier',
+                roleTitle: sAct.roleTitle,
+                totalValueUsd: Math.max(1000, Math.round(sAct.totalValueUsd)),
+                termsSummary: sAct.termsSummary,
+                signImmediately: Boolean(sAct.signImmediately),
+                account: econ.companyFounded ? 'company' : 'personal',
+              });
+              if (created.ok) {
+                next = {
+                  ...next,
+                  economy: created.nextEconomy,
+                  ...(created.nextCreatorStats
+                    ? { creatorStats: created.nextCreatorStats }
+                    : {}),
+                };
+                diffs.push(
+                  `Thêm hợp đồng mới: "${created.contract.partnerName}" (${created.contract.roleTitle}) · ${formatUsdStandard(created.contract.totalValueUsd)} · Trạng thái: ${getContractStatusLabel(created.contract.status)}`,
+                );
+                managerReportText = buildManagerAvailabilityReport(
+                  state,
+                  next,
+                  created.nextEconomy,
+                ).text;
+              }
+            } else if (sAct.type === 'REFRESH_MANAGER_REPORT') {
+              executedStructuredActions.push('REFRESH_MANAGER_REPORT');
+              const econ = ensureShowbizEconomyState(state, next);
+              const report = buildManagerAvailabilityReport(state, next, econ);
+              managerReportText = report.text;
+              diffs.push(
+                `Báo cáo lịch trống Quản lý (${report.managerName}): ${report.busyMusicCount} dự án nhạc đang vướng · ${report.freeSlotsLabel}`,
+              );
+            } else if (sAct.type === 'UPDATE_STUDIO') {
+              executedStructuredActions.push('UPDATE_STUDIO');
+              let econ = ensureShowbizEconomyState(state, next);
+              const beforeMetrics = computeShowbizStudioMetrics(econ);
+              if (sAct.studioName) {
+                const oldName = econ.studioName || 'Phòng thu riêng';
+                econ = renameShowbizStudio(econ, sAct.studioName);
+                diffs.push(`Tên Phòng thu: "${oldName}" → "${sAct.studioName}"`);
+              }
+              if (sAct.equipAllOwned) {
+                const updatedList = (econ.equipmentCatalog || []).map((item) => ({
+                  ...item,
+                  equippedInStudio: true,
+                }));
+                econ = { ...econ, equipmentCatalog: updatedList };
+                const afterMetrics = computeShowbizStudioMetrics(econ);
+                diffs.push(
+                  `Phòng thu Studio: ${beforeMetrics.equippedCount} → ${afterMetrics.equippedCount} thiết bị đã lắp · Điểm âm thanh ${beforeMetrics.audioQualityScore} → ${afterMetrics.audioQualityScore}/100 · Giá trị ${formatUsdStandard(beforeMetrics.studioValueUsd)} → ${formatUsdStandard(afterMetrics.studioValueUsd)}`,
+                );
+              } else if (sAct.toggleGearQuery) {
+                const qLow = sAct.toggleGearQuery.toLowerCase();
+                const foundGear = (econ.equipmentCatalog || []).find((g) =>
+                  g.name.toLowerCase().includes(qLow),
+                );
+                if (foundGear) {
+                  const wasEquipped = foundGear.equippedInStudio !== false;
+                  econ = toggleStudioEquipmentEquipped(econ, foundGear.id);
+                  diffs.push(
+                    `Thiết bị "${foundGear.name}": ${!wasEquipped ? 'Trong kho → Đã lắp vào Studio' : 'Đã lắp → Cất về kho'}`,
+                  );
+                }
+              }
+              if (sAct.wavTitleQuery) {
+                const qLow = sAct.wavTitleQuery.toLowerCase();
+                const wav = (econ.studioWavFiles || []).find((w) =>
+                  w.title.toLowerCase().includes(qLow) ||
+                  w.fileName.toLowerCase().includes(qLow),
+                );
+                if (wav) {
+                  econ = updateShowbizStudioWavFile(econ, wav.id, {
+                    ...(sAct.lyrics !== undefined ? { lyrics: sAct.lyrics } : {}),
+                    ...(sAct.mixStatus ? { mixStatus: sAct.mixStatus } : {}),
+                    ...(sAct.masterStatus ? { masterStatus: sAct.masterStatus } : {}),
+                    ...(sAct.arrangementStatus
+                      ? { arrangementStatus: sAct.arrangementStatus }
+                      : {}),
+                  });
+                  const updatedWav = (econ.studioWavFiles || []).find(
+                    (w) => w.id === wav.id,
+                  );
+                  if (updatedWav) {
+                    diffs.push(
+                      `File .wav "${wav.title}": Chất lượng ${wav.audioQualityScore} → ${updatedWav.audioQualityScore}/100 · Mix: ${updatedWav.mixStatus} · Master: ${updatedWav.masterStatus}`,
+                    );
+                  }
+                }
+              }
+              next = { ...next, economy: econ };
+            } else if (sAct.type === 'PATCH_NEWS_SOCIAL') {
+              executedStructuredActions.push('PATCH_NEWS_SOCIAL');
+              let articles = [...(next.newsArticles || [])];
+              let posts = [...(next.posts || [])];
+              if (sAct.deleteNewsQuery) {
+                const qLow = sAct.deleteNewsQuery.toLowerCase();
+                const beforeN = articles.length;
+                articles = articles.filter(
+                  (a) =>
+                    !a.headline.toLowerCase().includes(qLow) &&
+                    !a.subheadline.toLowerCase().includes(qLow),
+                );
+                diffs.push(
+                  `Báo chí (xóa theo "${sAct.deleteNewsQuery}"): ${beforeN} → ${articles.length} bài`,
+                );
+              }
+              if (sAct.deletePostQuery) {
+                const qLow = sAct.deletePostQuery.toLowerCase();
+                const beforeP = posts.length;
+                posts = posts.filter(
+                  (p) =>
+                    !p.content.toLowerCase().includes(qLow) &&
+                    !p.authorName.toLowerCase().includes(qLow),
+                );
+                removedPosts += Math.max(0, beforeP - posts.length);
+                diffs.push(
+                  `Bài đăng MXH (xóa theo "${sAct.deletePostQuery}"): ${beforeP} → ${posts.length} bài`,
+                );
+              }
+              if (sAct.addNewsHeadline) {
+                const newArt: ShowbizNewsArticle = {
+                  id: `sb_news_fix_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                  headline: sAct.addNewsHeadline,
+                  subheadline:
+                    sAct.addNewsBody?.slice(0, 140) ||
+                    `Cập nhật nóng xoay quanh ${mc.name} trên mặt báo giải trí.`,
+                  category: 'music',
+                  sourceOutlet: sAct.addNewsOutlet || 'Showbiz Daily',
+                  publishedLabel: 'Vừa cập nhật',
+                  readMinutes: 2,
+                  bodyParagraphs: [
+                    sAct.addNewsBody || sAct.addNewsHeadline,
+                  ],
+                  relatedCharacters: [mc.name],
+                  viewsCount: 28_000,
+                  isBreaking: true,
+                  createdAt: now,
+                };
+                articles = [newArt, ...articles].slice(0, 40);
+                diffs.push(`Báo chí: thêm tin mới "${newArt.headline}"`);
+              }
+              next = { ...next, newsArticles: articles, posts };
+            } else if (sAct.type === 'UPSERT_NPC_CONTACT') {
+              executedStructuredActions.push('UPSERT_NPC_CONTACT');
+              const contacts = [...(next.contacts || [])];
+              const existingIdx = contacts.findIndex((c) =>
+                matchContactByTargetName(c, sAct.name),
+              );
+              if (existingIdx >= 0) {
+                const oldC = contacts[existingIdx];
+                contacts[existingIdx] = {
+                  ...oldC,
+                  ...(sAct.role ? { role: sAct.role } : {}),
+                  ...(sAct.handle ? { handle: sAct.handle } : {}),
+                  ...(sAct.followers !== undefined
+                    ? { followers: Math.max(0, Math.round(sAct.followers)) }
+                    : {}),
+                };
+                diffs.push(
+                  `NPC "${oldC.name}": cập nhật thông tin (${sAct.role || oldC.role}${sAct.followers !== undefined ? ` · ${formatCompactCountDot(sAct.followers)} followers` : ''})`,
+                );
+              } else {
+                const handleClean =
+                  sAct.handle ||
+                  `@${sAct.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '_')
+                    .replace(/^_|_$/g, '') || 'artist'}`;
+                contacts.unshift({
+                  id: `sb_npc_fix_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                  name: sAct.name,
+                  handle: handleClean,
+                  role: sAct.role || 'Nghệ sĩ / Đối tác Showbiz',
+                  verified: true,
+                  followers: sAct.followers ?? 85_000,
+                  bio: sAct.role || 'Nhân vật Showbiz được bổ sung trực tiếp.',
+                  source: 'manual',
+                  addedAt: now,
+                });
+                diffs.push(
+                  `NPC mới: thêm "${sAct.name}" (${sAct.role || 'Nghệ sĩ'}) vào danh bạ`,
+                );
+              }
+              next = { ...next, contacts };
             }
           }
 
@@ -1014,20 +2003,24 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           if (executedStructuredActions.length > 0 && actionIds.length === 0) {
             const parts: string[] = [];
             if (deletedContactNames.length > 0) {
-              parts.push(`đã xóa & chặn ${deletedContactNames.length} liên hệ (${deletedContactNames.slice(0, 5).join(', ')})`);
+              parts.push(`xóa & chặn ${deletedContactNames.length} liên hệ (${deletedContactNames.slice(0, 5).join(', ')})`);
             } else if (addedBlockedNames.length > 0) {
-              parts.push(`đã đưa ${addedBlockedNames.length} tên vào danh sách chặn`);
+              parts.push(`chặn ${addedBlockedNames.length} tên`);
             }
             if (cleanedNonArtistsCount > 0) {
-              parts.push(`dọn ${cleanedNonArtistsCount} mục rác/không phải nghệ sĩ`);
+              parts.push(`dọn ${cleanedNonArtistsCount} mục rác`);
             }
             if (syncedAddedArtistsCount > 0) {
-              parts.push(`đồng bộ thêm ${syncedAddedArtistsCount} nghệ sĩ thật từ truyện`);
+              parts.push(`đồng bộ thêm ${syncedAddedArtistsCount} nghệ sĩ thật`);
             }
-            summaryLabel =
-              parts.length > 0
-                ? `Cập nhật danh bạ Showbiz: ${parts.join(', ')} (${contactsBefore} → ${contactsAfter} liên hệ).`
-                : `Đã kiểm tra danh bạ Showbiz (${contactsAfter} liên hệ hợp lệ, không còn mục rác/đã chặn).`;
+            if (diffs.length > 0 && parts.length === 0) {
+              summaryLabel = `Can thiệp trực tiếp xong (${diffs.length} thay đổi đã lưu vào state).`;
+            } else {
+              summaryLabel =
+                parts.length > 0
+                  ? `Cập nhật Showbiz trực tiếp: ${parts.join(', ')} (${contactsBefore} → ${contactsAfter} liên hệ).`
+                  : `Đã kiểm tra & cập nhật trạng thái Showbiz (${contactsAfter} liên hệ hợp lệ).`;
+            }
           } else if (actionIds.length === 1 && executedStructuredActions.length === 0) {
             const only = actionIds[0];
             if (only === 'resync_charts_100' || only === 'chart_privilege_or_size') {
@@ -1044,12 +2037,27 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
               summaryLabel = `Đã tự động sửa & đồng bộ toàn bộ Showbiz Phone (${regionLabel}).`;
             }
           } else {
-            summaryLabel = `Đã thực thi ${actionIds.length + executedStructuredActions.length} thao tác sửa Showbiz Phone (${regionLabel}).`;
+            summaryLabel = `Đã thực thi ${actionIds.length + executedStructuredActions.length} thao tác can thiệp trực tiếp (${regionLabel}).`;
           }
+
+          // Nếu chỉ chạy REFRESH_MANAGER_REPORT đơn lẻ (read-only), không ghi đè undo snapshot cũ
+          const onlyReadOnlyReport =
+            actionIds.length === 0 &&
+            executedStructuredActions.length === 1 &&
+            executedStructuredActions[0] === 'REFRESH_MANAGER_REPORT';
+          const snapshotCreated = !onlyReadOnlyReport;
+          const undoSnap = snapshotCreated
+            ? createAssistantUndoSnapshot(
+                prev,
+                summaryLabel,
+                diffs.length > 0 ? diffs.slice(0, 12) : [summaryLabel],
+              )
+            : prev.assistantUndoSnapshot;
 
           const finalPhone: ShowbizPhoneState = {
             ...next,
             assistantChatHistory: prev.assistantChatHistory,
+            ...(undoSnap ? { assistantUndoSnapshot: undoSnap } : {}),
             lastMaintenanceRepairAt: now,
             lastMaintenanceSummary: summaryLabel,
           };
@@ -1063,6 +2071,9 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
             cleanedNonArtistsCount,
             syncedAddedArtistsCount,
             executedStructuredActions,
+            diffs,
+            managerReportText,
+            snapshotCreated,
             removedContacts,
             removedPosts,
             summaryLabel,
@@ -1124,6 +2135,9 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           summaryLabel: verifiedMeta.summaryLabel,
           executedActions: actionIds,
           executedStructuredActions: verifiedMeta.executedStructuredActions,
+          diffs: verifiedMeta.diffs,
+          managerReportText: verifiedMeta.managerReportText,
+          snapshotCreated: verifiedMeta.snapshotCreated,
           contactsBefore: verifiedMeta.contactsBefore,
           contactsAfter: verifiedPhone.contacts.length,
           deletedContactNames: verifiedMeta.deletedContactNames,
@@ -1165,16 +2179,32 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
         phone.contacts || [],
       );
 
-      if (inferred.isStatusOnly) {
+      if (inferred.isUndoRequest) {
+        handleUndoLastAssistantFix();
+        return;
+      }
+
+      const shouldDiagnoseOnly =
+        inferred.isStatusOnly ||
+        (assistantMode === 'diagnose' && !inferred.forceDirectApply);
+
+      if (shouldDiagnoseOnly) {
         const liveIssues = liveDiags.filter((d) => d.severity !== 'ok');
         const regionMeta = getShowbizRegionMeta(activeRegion);
-        const bal = phone.economy?.personalBalanceUsd ?? 0;
+        const econ = ensureShowbizEconomyState(state, phone);
+        const studioMetrics = computeShowbizStudioMetrics(econ);
+        const managerRep = buildManagerAvailabilityReport(state, phone, econ);
+        const proposed =
+          inferred.labels.length > 0
+            ? `• Đề xuất can thiệp trực tiếp: ${inferred.labels.join(' · ')}.\n  → Bật chế độ "Can thiệp trực tiếp" hoặc thêm cụm "áp dụng trực tiếp" để mình thực thi ngay vào state (có tự lưu snapshot Hoàn tác).`
+            : '• Đề xuất: Chưa cần can thiệp vì chưa có lệnh chỉnh sửa cụ thể.';
         const replyLines = [
-          `• Đã nhận diện: Yêu cầu rà soát tình trạng Showbiz Phone hiện tại (${regionMeta.shortLabel}).`,
+          `• [Chế độ Chẩn đoán] Rà soát toàn diện Showbiz Phone (${regionMeta.shortLabel}):`,
           liveIssues.length > 0
-            ? `• Cảnh báo hiện có (${liveIssues.length}):\n${liveIssues.map((i) => `  - ${i.title}: ${i.detail}`).join('\n')}\n  Gợi ý: Nhắn "sửa hết các cảnh báo giúp mình" hoặc bấm "Sửa tất cả".`
-            : '• Đã xử lý: Chưa cần can thiệp vì mọi bảng và chỉ số đều đang khớp chuẩn.',
-          `• Trạng thái hiện tại: Khu vực ${regionMeta.shortLabel} · Danh bạ ${phone.contacts?.length || 0} (chặn ${phone.blockedShowbizNames?.length || 0}) · YouTube ${phone.youtubeSubLeaderboard?.length || 0}/100 · Billboard ${phone.economy?.billboard?.length || 0}/100 · KV ${phone.economy?.melon?.length || 0}/100 · Số dư ${formatUsdStandard(bal)}.`,
+            ? `• Cảnh báo hiện có (${liveIssues.length}):\n${liveIssues.map((i) => `  - ${i.title}: ${i.detail}`).join('\n')}`
+            : '• Hệ thống chuẩn đoán: 0 cảnh báo lỗi.',
+          `• Dữ liệu thực tế: Số dư ${formatUsdStandard(econ.personalBalanceUsd)} · Phòng thu ${studioMetrics.equippedCount}/${studioMetrics.equippedItems.length + studioMetrics.unequippedItems.length} thiết bị (${studioMetrics.audioQualityScore}/100 âm thanh, ${(econ.studioWavFiles || []).length} file .wav) · Hợp đồng nhạc đang vướng: ${managerRep.busyMusicCount} (${managerRep.freeSlotsLabel}) · Danh bạ ${phone.contacts?.length || 0}.`,
+          proposed,
         ];
         appendPersistedChatMessages([
           {
@@ -1183,10 +2213,8 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
             text: replyLines.join('\n'),
             badges: [
               ...(fallbackReasonBadge ? [fallbackReasonBadge] : []),
+              'Chế độ chẩn đoán',
               regionMeta.shortLabel,
-              liveIssues.length === 0
-                ? 'Ổn định (0 cảnh báo)'
-                : `${liveIssues.length} cảnh báo`,
             ],
             createdAt: Date.now(),
           },
@@ -1216,39 +2244,20 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
       );
       if (!result) return;
 
-      const fixedDetails: string[] = [result.summaryLabel];
-      if (result.deletedContactNames.length > 0) {
-        fixedDetails.push(
-          `Đã xóa & chặn tái hiện: ${result.deletedContactNames.slice(0, 8).join(', ')}.`,
-        );
-      }
-      if (result.syncedAddedArtistsCount > 0) {
-        fixedDetails.push(
-          `Đã đồng bộ thêm ${result.syncedAddedArtistsCount} nghệ sĩ/nhân vật Showbiz thật.`,
-        );
-      }
-      if (result.resolvedWarnings.length > 0) {
-        fixedDetails.push(
-          `Đã gỡ ${result.resolvedWarnings.length} cảnh báo: ${result.resolvedWarnings.map((w) => w.title).join(', ')}.`,
-        );
-      }
-      if (result.removedPosts > 0) {
-        fixedDetails.push(`Đã dọn ${result.removedPosts} bài đăng nhiễu/ngoại lai.`);
-      }
-      if (inferred.mentionsMelon && result.region !== 'kpop_korea') {
-        fixedDetails.push(
-          `Nguồn "Melon · Hàn Quốc" đã sẵn sàng đầy đủ Top 100 ca khúc Hàn Quốc/K-Pop.`,
-        );
-      }
-      fixedDetails.push(
-        'Đã lưu vĩnh viễn vào save và không ảnh hưởng mạch truyện.',
-      );
-
-      const statusLine = `Khu vực ${result.regionLabel} · Danh bạ ${result.contactsBefore} → ${result.contactsAfter} · YouTube ${result.youtubeCount}/100 · Billboard ${result.billboardCount}/100 · KV ${result.regionalCount}/100 · Spotify ${result.spotifyGlobalCount}/100 Global · Còn ${result.remainingIssues.length} cảnh báo.`;
-      const remainingLine =
-        result.remainingIssues.length > 0
-          ? `• Cảnh báo vẫn còn (${result.remainingIssues.length}): ${result.remainingIssues.map((w) => `${w.title} — ${w.detail}`).join(' | ')}`
-          : '';
+      const diffBlock =
+        result.diffs.length > 0
+          ? `• Thay đổi trực tiếp (Cũ → Mới):\n${result.diffs
+              .slice(0, 10)
+              .map((d) => `  - ${d}`)
+              .join('\n')}`
+          : `• Đã thực thi: ${result.summaryLabel}`;
+      const statusLine = `Khu vực ${result.regionLabel} · TK Cá nhân ${formatUsdStandard(result.personalBalanceUsd)} · Danh bạ ${result.contactsBefore} → ${result.contactsAfter} · YT ${result.youtubeCount}/100 · BB ${result.billboardCount}/100 · Còn ${result.remainingIssues.length} cảnh báo.`;
+      const snapshotNotice = result.snapshotCreated
+        ? '• An toàn: Đã tạo snapshot trước khi sửa — có thể bấm "Hoàn tác lần sửa của trợ lý" hoặc nhắn "Hoàn tác" bất cứ lúc nào.'
+        : '';
+      const managerBlock = result.managerReportText
+        ? `\n📋 BÁO LẠI QUẢN LÝ (đã cập nhật từ state):\n${result.managerReportText}`
+        : '';
 
       appendPersistedChatMessages([
         {
@@ -1256,18 +2265,17 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           role: 'assistant',
           text: [
             `• Đã nhận diện: ${detectedLabels.join(' + ')}.`,
-            `• Đã thực thi: ${fixedDetails.join(' ')}`,
+            diffBlock,
             `• Trạng thái thực tế sau lưu: ${statusLine}`,
-            remainingLine,
+            snapshotNotice,
+            managerBlock,
           ]
             .filter(Boolean)
             .join('\n'),
           badges: [
             ...(fallbackReasonBadge ? [fallbackReasonBadge] : []),
-            `Danh bạ ${result.contactsAfter}`,
-            result.remainingIssues.length === 0
-              ? 'Đã sạch cảnh báo (0)'
-              : `Còn ${result.remainingIssues.length} cảnh báo`,
+            'Can thiệp trực tiếp',
+            ...(result.snapshotCreated ? ['Có snapshot Hoàn tác'] : []),
           ],
           createdAt: Date.now(),
         },
@@ -1294,75 +2302,107 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
       setChatBusy(true);
 
       try {
+        const liveDiags = runShowbizDiagnostics(state, phone);
+        const preInferred = inferFixActionsFromUserText(
+          text,
+          liveDiags,
+          phone.contacts || [],
+        );
+
+        // Xử lý lệnh Hoàn tác ngay lập tức không cần gọi mạng
+        if (preInferred.isUndoRequest) {
+          handleUndoLastAssistantFix();
+          return;
+        }
+
         // Nếu chưa cấu hình proxy/endpoint AI thì chạy thẳng bộ rule cục bộ mượt mà
         if (!secondaryRuntime.isReady) {
           await runLocalRuleFallback(text, 'Cục bộ');
           return;
         }
 
-        const liveDiags = runShowbizDiagnostics(state, phone);
         const regionMeta = getShowbizRegionMeta(activeRegion);
+        const econ = ensureShowbizEconomyState(state, phone);
+        const studioMetrics = computeShowbizStudioMetrics(econ);
+        const managerRep = buildManagerAvailabilityReport(state, phone, econ);
         const contactsListing =
           (phone.contacts || []).length > 0
             ? (phone.contacts || [])
-                .slice(0, 60)
+                .slice(0, 50)
                 .map(
                   (c) =>
                     `- ${c.name} (${c.handle || '@unknown'}${c.role ? ` · ${c.role}` : ''})`,
                 )
                 .join('\n')
             : '(Danh bạ hiện đang trống)';
-        const blockedListing =
-          (phone.blockedShowbizNames || []).length > 0
-            ? (phone.blockedShowbizNames || []).slice(0, 30).join(', ')
-            : '(Chưa có)';
-        const topBillboard = (phone.economy?.billboard || [])
-          .slice(0, 5)
-          .map((e) => `#${e.rank} ${e.title} — ${e.artist}`)
-          .join(' | ');
-        const topRegional = (phone.economy?.melon || [])
-          .slice(0, 5)
-          .map((e) => `#${e.rank} ${e.title} — ${e.artist}`)
-          .join(' | ');
-        const topNews = (phone.newsArticles || [])
-          .slice(0, 6)
-          .map((a) => `- ${a.headline}`)
-          .join('\n');
+        const releasesListing =
+          (phone.musicReleases || []).length > 0
+            ? (phone.musicReleases || [])
+                .slice(0, 15)
+                .map(
+                  (r) =>
+                    `- "${r.title}" · BB: ${r.billboardCurrentRank ? `#${r.billboardCurrentRank}` : 'Chưa xếp'} · Spotify: ${formatCompactCountDot(r.spotifyStreams || 0)} · YT: ${formatCompactCountDot(r.viewsCount || 0)} · Royalty: ${formatUsdStandard(r.royaltyEarnedUsd || 0)} · Âm thanh: ${r.audioQualityScore ?? '-'} · Lyric: ${(r.lyrics || '').split('\n').filter((l) => l.trim()).length} dòng`,
+                )
+                .join('\n')
+            : '(Chưa có bài phát hành)';
+        const contractsListing =
+          (econ.contracts || []).length > 0
+            ? (econ.contracts || [])
+                .slice(0, 15)
+                .map(
+                  (c) =>
+                    `- ${c.partnerName} (${c.roleTitle}) · Trạng thái: ${c.status} · Giá trị: ${formatUsdStandard(c.totalValueUsd)} · Tiến độ: ${c.progressPct}%`,
+                )
+                .join('\n')
+            : '(Chưa có hợp đồng)';
+        const studioWavListing =
+          (econ.studioWavFiles || []).length > 0
+            ? (econ.studioWavFiles || [])
+                .slice(0, 10)
+                .map(
+                  (w) =>
+                    `- ${w.fileName} ("${w.title}") · Mix: ${w.mixStatus} · Master: ${w.masterStatus} · Chất lượng: ${w.audioQualityScore}/100 · Released: ${w.releasedToDistro ? 'Có' : 'Chưa'}`,
+                )
+                .join('\n')
+            : '(Chưa có file .wav)';
         const recentStoryTurns = (state.turns || [])
-          .slice(-5)
+          .slice(-4)
           .map((t, idx) => {
-            const u = String(t.user || '').trim().slice(0, 180);
+            const u = String(t.user || '').trim().slice(0, 160);
             const a = stripStoryPlanningAndMeta(t.assistant || '')
               .replace(/\s+/g, ' ')
               .trim()
-              .slice(0, 360);
+              .slice(0, 320);
             return `[Lượt gần #${idx + 1}] Người chơi: ${u || '(tiếp diễn)'}\nDiễn biến: ${a}`;
           })
           .join('\n');
 
         const snapshotLines = [
+          `CHẾ ĐỘ ĐANG CHỌN TRÊN UI: ${assistantMode === 'diagnose' ? 'CHẨN ĐOÁN (chỉ phân tích & đề xuất, KHÔNG sửa state trừ khi người chơi viết rõ "áp dụng trực tiếp")' : 'CAN THIỆP TRỰC TIẾP (được toàn quyền sửa state ngay khi người chơi yêu cầu)'}`,
           `Khu vực hiện tại: ${activeRegion} (${regionMeta.label})`,
-          `Số lượng bảng thực tế:`,
-          `- Danh bạ: ${phone.contacts?.length || 0} liên hệ · Danh sách chặn: ${phone.blockedShowbizNames?.length || 0} tên · Bài đăng MXH: ${phone.posts?.length || 0}`,
-          `- YouTube Sub Top 100: ${phone.youtubeSubLeaderboard?.length || 0}/100`,
-          `- Billboard Hot 100: ${phone.economy?.billboard?.length || 0}/100${topBillboard ? ` (Top 5: ${topBillboard})` : ''}`,
-          `- BXH Khu vực (${regionMeta.regionalChartTitle}): ${phone.economy?.melon?.length || 0}/100${topRegional ? ` (Top 5: ${topRegional})` : ''}`,
-          `- Spotify Global 100: ${phone.spotifyCharts?.global_100?.length || 0}/100 · Regional: ${phone.spotifyCharts?.regional_100?.length || 0}/100 · Viral: ${phone.spotifyCharts?.viral_50?.length || 0}/50`,
-          `- Tin tức Showbiz: ${phone.newsArticles?.length || 0} bài · Trending: ${phone.trendingVideos?.length || 0} video`,
-          `- Ngân hàng: Cá nhân ${formatUsdStandard(phone.economy?.personalBalanceUsd ?? 0)} · BĐS ${phone.economy?.realEstate?.length || 0} · Garage ${phone.economy?.garage?.length || 0} xe`,
+          `- Ngân hàng: TK Cá nhân ${formatUsdStandard(econ.personalBalanceUsd)} · TK Công ty ${formatUsdStandard(econ.companyBalanceUsd)} · BĐS ${econ.realEstate?.length || 0} · Garage ${econ.garage?.length || 0} xe`,
           `- Chỉ số Main: IG ${formatCompactCountDot(fame.instaFollowers)} · YT ${formatCompactCountDot(fame.youtubeSubscribers)} · Spotify ${formatCompactCountDot(fame.spotifyMonthlyListeners)}/tháng`,
+          `- Phòng thu Studio ("${econ.studioName || 'Phòng thu riêng'}"): ${studioMetrics.equippedCount}/${studioMetrics.equippedItems.length + studioMetrics.unequippedItems.length} thiết bị đã lắp · Giá trị ${formatUsdStandard(studioMetrics.studioValueUsd)} · Âm thanh ${studioMetrics.audioQualityScore}/100`,
+          `- Lịch Quản lý (${managerRep.managerName}): ${managerRep.busyMusicCount} dự án nhạc đang vướng · ${managerRep.freeSlotsLabel}`,
           '',
-          `DANH BẠ SHOWBIZ HIỆN TẠI (${phone.contacts?.length || 0} mục):`,
+          `BÀI HÁT ĐÃ PHÁT HÀNH (${phone.musicReleases?.length || 0}):`,
+          releasesListing,
+          '',
+          `HỢP ĐỒNG & LỜI MỜI (${econ.contracts?.length || 0}):`,
+          contractsListing,
+          '',
+          `FILE .WAV TRONG PHÒNG THU (${econ.studioWavFiles?.length || 0}):`,
+          studioWavListing,
+          '',
+          `DANH BẠ SHOWBIZ (${phone.contacts?.length || 0} mục):`,
           contactsListing,
-          `DANH SÁCH ĐÃ CHẶN (blockedShowbizNames): ${blockedListing}`,
-          ...(topNews ? ['', 'TIN TỨC SHOWBIZ GẦN ĐÂY:', topNews] : []),
           '',
           `CẢNH BÁO HỆ THỐNG HIỆN TẠI:`,
           ...liveDiags.map(
             (d) => `- [${d.id}] (${d.severity.toUpperCase()}) ${d.title}: ${d.detail}`,
           ),
           ...(recentStoryTurns
-            ? ['', '=== 3-5 LƯỢT TRUYỆN GẦN NHẤT ===', recentStoryTurns]
+            ? ['', '=== LƯỢT TRUYỆN GẦN NHẤT ===', recentStoryTurns]
             : []),
         ].join('\n');
 
@@ -1371,39 +2411,26 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           .join('\n');
 
         const systemPrompt = [
-          'Bạn là Trợ lý sửa lỗi kỹ thuật (out-of-band) CÓ QUYỀN THỰC THI HÀNH ĐỘNG TRỰC TIẾP trên Showbiz Phone của Ark Lite.',
-          'Nhiệm vụ: đọc yêu cầu tự do của người chơi + toàn bộ danh bạ hiện tại + BXH + tin tức + 3–5 lượt truyện gần nhất, rồi trả về JSON chứa hành động thực thi thực sự để sửa state game.',
-          'TUYỆT ĐỐI KHÔNG tự khẳng định "đã xóa/đã sửa xong" mà lại để rỗng cả "structuredActions" lẫn "actions". Nếu người chơi yêu cầu xóa/chặn/lọc tên rác/đồng bộ nghệ sĩ/sửa lỗi -> BẮT BUỘC chọn "mode": "repair" kèm hành động tương ứng!',
-          'TUYỆT ĐỐI KHÔNG sửa mạch truyện chính (turns). Chỉ tác động lên Showbiz Phone state.',
+          'Bạn là Trợ lý sửa lỗi toàn quyền can thiệp state (out-of-band) của Showbiz Phone trong Ark Lite.',
+          'Bạn có 2 chế độ: (1) diagnose_only (chẩn đoán & đề xuất) khi người chơi chỉ hỏi/kiểm tra hoặc UI đang ở chế độ Chẩn đoán; (2) repair (can thiệp trực tiếp vào state/save) khi người chơi yêu cầu sửa/chỉnh/đặt/đồng bộ/ký/hủy/cập nhật.',
+          'TUYỆT ĐỐI KHÔNG nói "đã sửa xong" mà để rỗng cả "structuredActions" lẫn "actions". TUYỆT ĐỐI KHÔNG sửa mạch truyện (turns).',
           '',
-          '1) Hành động có cấu trúc trong mảng "structuredActions" (ƯU TIÊN DÙNG cho thao tác danh bạ/blocklist):',
-          '- { "type": "DELETE_CONTACTS", "names": ["Lexus LX", "Wav LAB"] }: Xóa đích danh các liên hệ khỏi danh bạ, DM, nhóm chat VÀ tự động ghi vào blockedShowbizNames để không bao giờ hiện lại.',
-          '- { "type": "ADD_TO_BLOCKLIST", "names": ["Golden Pill Purple Lean"] }: Chặn vĩnh viễn tên/từ khóa khỏi danh bạ Showbiz.',
-          '- { "type": "CLEAN_NON_ARTISTS" }: Quét và lọc sạch toàn bộ tên không phải con người/nghệ sĩ (xe hơi, thuốc/đồ uống, phòng thu/công ty, câu cảm thán, tên rác) khỏi danh bạ & đưa vào blocklist.',
-          '- { "type": "SYNC_ACTIVE_ARTISTS" }: Đồng bộ lại nghệ sĩ/nhân vật Showbiz thật đang hoạt động trong truyện (tự tôn trọng blockedShowbizNames).',
-          'MẸO QUAN TRỌNG: Hãy soi kỹ danh sách "DANH BẠ SHOWBIZ HIỆN TẠI" ở trên — nếu thấy các mục rõ ràng là xe hơi, thuốc/đồ uống, công ty/phòng thu, địa danh hay câu cảm thán mà người chơi nhờ xóa/lọc, hãy liệt kê chính xác tên đó vào DELETE_CONTACTS và/hoặc gọi CLEAN_NON_ARTISTS!',
+          'CÁC LỆNH CAN THIỆP TRỰC TIẾP TRONG "structuredActions":',
+          '- { "type": "SYNC_BILLBOARD_ECOSYSTEM", "refreshCharts": true }: Đồng bộ toàn bộ Billboard -> Distro, Spotify, YouTube, Báo chí, MXH & giải ngân Royalty vào Ngân hàng (sửa lỗi kẹt doanh thu $991).',
+          '- { "type": "SET_CREATOR_STATS", "instaFollowers": 1500000, "youtubeSubscribers": 900000, "spotifyMonthlyListeners": 2500000 }',
+          '- { "type": "SET_FINANCE", "personalBalanceUsd": 500000, "companyBalanceUsd": 200000, "deltaPersonalUsd": 50000, "repairPurchaseSigns": true, "note": "Lý do" }',
+          '- { "type": "UPDATE_RELEASE", "titleQuery": "Tên bài", "billboardRank": 12, "spotifyStreams": 15000000, "viewsCount": 10000000, "royaltyEarnedUsd": 65000, "lyrics": "...", "audioQualityScore": 92, "autoSyncEcosystem": true }',
+          '- { "type": "UPDATE_CONTRACT", "partnerQuery": "Tên đối tác", "status": "offer|negotiating|active|completed|declined|cancelled", "totalValueUsd": 120000, "progressPct": 100 } (tự cập nhật lại báo cáo Quản lý).',
+          '- { "type": "ADD_CONTRACT_OFFER", "partnerName": "Tên", "partnerType": "artist_collab|brand|fashion|record_label", "partnerTier": "mid_tier|top_tier|global_icon", "roleTitle": "Vai trò", "totalValueUsd": 80000, "signImmediately": false }',
+          '- { "type": "REFRESH_MANAGER_REPORT" }: Xuất báo cáo lịch trống & hợp đồng đang vướng mới nhất gửi Quản lý.',
+          '- { "type": "UPDATE_STUDIO", "studioName": "Tên mới", "equipAllOwned": true, "toggleGearQuery": "Neumann", "wavTitleQuery": "Tên bài", "mixStatus": "mixed", "masterStatus": "mastered", "arrangementStatus": "full_production", "lyrics": "..." }',
+          '- { "type": "PATCH_NEWS_SOCIAL", "addNewsHeadline": "...", "addNewsBody": "...", "addNewsOutlet": "...", "deleteNewsQuery": "...", "deletePostQuery": "..." }',
+          '- { "type": "UPSERT_NPC_CONTACT", "name": "Tên NPC", "role": "Vai trò", "handle": "@handle", "followers": 500000 }',
+          '- { "type": "DELETE_CONTACTS", "names": ["..."] } | { "type": "ADD_TO_BLOCKLIST", "names": ["..."] } | { "type": "CLEAN_NON_ARTISTS" } | { "type": "SYNC_ACTIVE_ARTISTS" }',
           '',
-          '2) Hành động hệ thống trong mảng "actions" (dùng cho BXH/Spotify/Tin tức/Tiền tệ/Khu vực):',
-          '- "resync_charts_100": Bù đủ 100/100 cho YouTube, Billboard, BXH Khu vực (gồm Melon Hàn Quốc), Spotify.',
-          '- "spotify_missing": Khởi tạo & bù đủ Spotify Global 100, Regional 100, Viral 50, Genre 100.',
-          '- "filter_foreign_artists": Lọc bỏ nghệ sĩ/kênh/bài đăng/tin tức ngoại lai lệch khu vực.',
-          '- "reset_world_news": Tái thiết lập tin tức thế giới & Trending cân bằng theo khu vực.',
-          '- "fix_skewed_data": Sửa số dư âm/NaN, chuẩn hóa tiền tệ/chỉ số & đồng bộ tài sản.',
-          '- "all": Sửa toàn diện tất cả cảnh báo hệ thống.',
-          '',
-          'Giá trị targetRegion hợp lệ (CHỈ điền khi người chơi muốn ĐỔI khu vực mặc định; nếu không hãy để null):',
-          SHOWBIZ_REGION_OPTIONS.map((o) => `${o.id} (${o.shortLabel})`).join(', '),
-          '',
+          'Hành động bảo trì nhanh trong "actions": "resync_charts_100", "spotify_missing", "filter_foreign_artists", "reset_world_news", "fix_skewed_data", "all".',
           'Trả về DUY NHẤT 1 JSON object hợp lệ (không markdown):',
-          '{',
-          '  "mode": "repair" | "diagnose_only" | "out_of_scope",',
-          '  "structuredActions": [{ "type": "DELETE_CONTACTS", "names": ["..."] }],',
-          '  "actions": [],',
-          '  "targetRegion": null,',
-          '  "identified": "Tóm tắt ngắn lỗi/yêu cầu đã nhận diện",',
-          '  "reply": "Câu trả lời ngắn gọn bằng tiếng Việt (tối đa 2 câu, giải thích rõ sẽ thực thi gì)",',
-          '  "nextStep": "Gợi ý bước tiếp theo ngắn gọn nếu cần (hoặc chuỗi rỗng)"',
-          '}',
+          '{ "mode": "repair" | "diagnose_only" | "out_of_scope", "structuredActions": [], "actions": [], "targetRegion": null, "identified": "...", "reply": "Tối đa 2 câu tiếng Việt rõ ràng", "nextStep": "" }',
         ].join('\n');
 
         const userPrompt = [
@@ -1413,7 +2440,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           '=== HỘI THOẠI GẦN ĐÂY ===',
           historyStr,
           '',
-          'Hãy phân tích yêu cầu mới nhất của Người chơi và trả về JSON hành động thực thi:',
+          'Phân tích yêu cầu mới nhất của Người chơi và trả về JSON:',
         ].join('\n');
 
         const aiRes = await callAiJsonOrTextDetailed(
@@ -1424,7 +2451,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
             taskSlot: 'showbizPhone',
             modelOverride: secondaryRuntime.model,
             timeoutMs: 24000,
-            maxTokens: 750,
+            maxTokens: 900,
             logPrefix: '[ShowbizFixChat]',
           },
         );
@@ -1444,11 +2471,6 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           return;
         }
 
-        const inferred = inferFixActionsFromUserText(
-          text,
-          liveDiags,
-          phone.contacts || [],
-        );
         let mode = String(parsed.mode || 'repair').toLowerCase();
         const safeActions = Array.isArray(parsed.actions)
           ? parsed.actions
@@ -1460,7 +2482,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
         );
         const mergedStructuredActions: StructuredFixAction[] = [
           ...aiStructuredActions,
-          ...inferred.structuredActions.filter(
+          ...preInferred.structuredActions.filter(
             (infAct) =>
               !aiStructuredActions.some((aiAct) => aiAct.type === infAct.type),
           ),
@@ -1473,33 +2495,43 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
         const safeTargetRegion =
           rawTargetRegion && VALID_REGION_SET.has(rawTargetRegion)
             ? rawTargetRegion
-            : inferred.explicitRegion || undefined;
+            : preInferred.explicitRegion || undefined;
         const modelShortTag = `AI · ${(aiRes.modelUsed || secondaryRuntime.model).split('/').pop() || 'Flash'}`;
 
-        // Chống model chỉ trả text "đã sửa" mà không gọi hàm sửa state thật
-        const replyClaimsMutated =
-          typeof parsed.reply === 'string' &&
-          /(đã sửa|đã xóa|đã xoá|đã chặn|đã đồng bộ|đã bù đủ|đã khởi tạo|đã vá|đã xử lý|đã cập nhật|đã lọc|đã dọn|hoàn tất)/i.test(
-            parsed.reply,
-          );
-        if (
-          mode !== 'out_of_scope' &&
-          (inferred.wantsRepair ||
-            replyClaimsMutated ||
-            safeActions.length > 0 ||
-            mergedStructuredActions.length > 0)
-        ) {
-          mode = 'repair';
+        // Tôn trọng chế độ Chẩn đoán trên UI trừ khi người dùng viết rõ "áp dụng trực tiếp"
+        if (assistantMode === 'diagnose' && !preInferred.forceDirectApply) {
+          mode = 'diagnose_only';
+        } else {
+          const replyClaimsMutated =
+            typeof parsed.reply === 'string' &&
+            /(đã sửa|đã xóa|đã xoá|đã chặn|đã đồng bộ|đã bù đủ|đã khởi tạo|đã vá|đã xử lý|đã cập nhật|đã lọc|đã dọn|đã đặt|đã chỉnh|hoàn tất)/i.test(
+              parsed.reply,
+            );
+          if (
+            mode !== 'out_of_scope' &&
+            (preInferred.wantsRepair ||
+              replyClaimsMutated ||
+              safeActions.length > 0 ||
+              mergedStructuredActions.length > 0)
+          ) {
+            mode = 'repair';
+          }
         }
 
-        // Trường hợp chỉ chẩn đoán hoặc vượt phạm vi sửa state an toàn
+        // Chế độ chỉ chẩn đoán
         if (mode === 'diagnose_only' || mode === 'out_of_scope') {
           const liveIssues = liveDiags.filter((d) => d.severity !== 'ok');
-          const liveCountsLine = `Danh bạ ${phone.contacts?.length || 0} (chặn ${phone.blockedShowbizNames?.length || 0}) · YouTube ${phone.youtubeSubLeaderboard?.length || 0}/100 · Billboard ${phone.economy?.billboard?.length || 0}/100 · KV ${phone.economy?.melon?.length || 0}/100 · ${liveIssues.length} cảnh báo.`;
+          const proposedHints = [
+            ...mergedStructuredActions.map((a) => a.type),
+            ...safeActions,
+          ];
           const parts = [
             parsed.identified ? `• Đã nhận diện: ${parsed.identified}` : '',
-            parsed.reply ? `• Phản hồi: ${parsed.reply}` : '',
-            `• Số liệu thực tế hiện tại: ${liveCountsLine}`,
+            parsed.reply ? `• Chẩn đoán: ${parsed.reply}` : '',
+            proposedHints.length > 0
+              ? `• Hành động đề xuất (${proposedHints.join(', ')}): Chuyển sang "Can thiệp trực tiếp" hoặc nhắn kèm "áp dụng trực tiếp" để thực thi ngay vào state.`
+              : '',
+            `• Số liệu hiện tại: TK Cá nhân ${formatUsdStandard(econ.personalBalanceUsd)} · Danh bạ ${phone.contacts?.length || 0} · BB ${econ.billboard?.length || 0}/100 · ${liveIssues.length} cảnh báo.`,
             parsed.nextStep ? `• Gợi ý tiếp theo: ${parsed.nextStep}` : '',
           ].filter(Boolean);
           appendPersistedChatMessages([
@@ -1508,10 +2540,10 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
               role: 'assistant',
               text:
                 parts.join('\n') ||
-                'Mình đã rà soát trạng thái hiện tại. Bạn có thể yêu cầu xóa tên cụ thể, lọc danh bạ hoặc bấm "Sửa tất cả".',
+                'Mình đã hoàn tất chẩn đoán. Bạn có thể chuyển sang "Can thiệp trực tiếp" để áp dụng sửa ngay vào state.',
               badges: [
                 modelShortTag,
-                mode === 'out_of_scope' ? 'Ngoài phạm vi state' : 'Chẩn đoán',
+                mode === 'out_of_scope' ? 'Ngoài phạm vi state' : 'Chế độ chẩn đoán',
                 `${liveIssues.length} cảnh báo`,
               ],
               createdAt: Date.now(),
@@ -1520,9 +2552,9 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           return;
         }
 
-        // Chế độ thực thi sửa trạng thái thực sự
+        // Chế độ can thiệp trực tiếp vào state
         const mergedActions = Array.from(
-          new Set<FixActionId>([...safeActions, ...inferred.actions]),
+          new Set<FixActionId>([...safeActions, ...preInferred.actions]),
         );
         const actionsToExecute: FixActionId[] =
           mergedActions.length > 0
@@ -1545,49 +2577,29 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           return;
         }
 
-        const mutationDetails: string[] = [];
-        if (result.deletedContactNames.length > 0) {
-          mutationDetails.push(
-            `Đã xóa & chặn vĩnh viễn: ${result.deletedContactNames.slice(0, 10).join(', ')}`,
-          );
-        } else if (result.addedBlockedNames.length > 0) {
-          mutationDetails.push(
-            `Đã chặn tự thêm lại: ${result.addedBlockedNames.slice(0, 10).join(', ')}`,
-          );
-        }
-        if (result.cleanedNonArtistsCount > 0) {
-          mutationDetails.push(
-            `Đã lọc ${result.cleanedNonArtistsCount} mục rác/không phải nghệ sĩ`,
-          );
-        }
-        if (result.syncedAddedArtistsCount > 0) {
-          mutationDetails.push(
-            `Đã đồng bộ thêm ${result.syncedAddedArtistsCount} nghệ sĩ thật từ truyện`,
-          );
-        }
-        if (result.resolvedWarnings.length > 0) {
-          mutationDetails.push(
-            `Đã gỡ ${result.resolvedWarnings.length} cảnh báo (${result.resolvedWarnings.map((w) => w.title).join(', ')})`,
-          );
-        }
-
-        const executedLine =
-          mutationDetails.length > 0
-            ? mutationDetails.join(' · ') + '.'
-            : result.summaryLabel;
-        const statusLine = `Khu vực ${result.regionLabel} · Danh bạ ${result.contactsBefore} → ${result.contactsAfter} · YouTube ${result.youtubeCount}/100 · Billboard ${result.billboardCount}/100 · KV ${result.regionalCount}/100 · Spotify ${result.spotifyGlobalCount}/100 Global · Còn ${result.remainingIssues.length} cảnh báo.`;
-        const remainingLine =
-          result.remainingIssues.length > 0
-            ? `• Cảnh báo vẫn còn (${result.remainingIssues.length}): ${result.remainingIssues.map((w) => `${w.title} — ${w.detail}`).join(' | ')}`
-            : '';
+        const diffLines =
+          result.diffs.length > 0
+            ? `• Thay đổi trực tiếp (Cũ → Mới):\n${result.diffs
+                .slice(0, 12)
+                .map((d) => `  - ${d}`)
+                .join('\n')}`
+            : `• Đã thực thi vào state: ${result.summaryLabel}`;
+        const statusLine = `Khu vực ${result.regionLabel} · TK Cá nhân ${formatUsdStandard(result.personalBalanceUsd)} · Danh bạ ${result.contactsBefore} → ${result.contactsAfter} · YT ${result.youtubeCount}/100 · BB ${result.billboardCount}/100 · Còn ${result.remainingIssues.length} cảnh báo.`;
+        const snapshotNotice = result.snapshotCreated
+          ? '• Snapshot Hoàn tác: Đã lưu tự động trước khi sửa (bấm "Hoàn tác lần sửa của trợ lý" nếu muốn khôi phục).'
+          : '';
+        const managerBlock = result.managerReportText
+          ? `\n📋 BÁO LẠI QUẢN LÝ (đã làm mới từ state):\n${result.managerReportText}`
+          : '';
 
         const finalLines = [
           parsed.identified ? `• Đã nhận diện: ${parsed.identified}` : '',
           parsed.reply ? `• Trợ lý: ${parsed.reply}` : '',
-          `• Đã thực thi vào state game: ${executedLine}`,
+          diffLines,
           `• Trạng thái thực tế sau lưu: ${statusLine}`,
-          remainingLine,
+          snapshotNotice,
           parsed.nextStep ? `• Gợi ý: ${parsed.nextStep}` : '',
+          managerBlock,
         ].filter(Boolean);
 
         appendPersistedChatMessages([
@@ -1597,9 +2609,10 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
             text: finalLines.join('\n'),
             badges: [
               modelShortTag,
-              `Danh bạ ${result.contactsAfter}`,
+              'Can thiệp trực tiếp',
+              ...(result.snapshotCreated ? ['Có snapshot Hoàn tác'] : []),
               result.remainingIssues.length === 0
-                ? 'Đã sạch cảnh báo (0)'
+                ? '0 cảnh báo'
                 : `Còn ${result.remainingIssues.length} cảnh báo`,
             ],
             createdAt: Date.now(),
@@ -1624,9 +2637,22 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
       const safeSp = Math.max(0, Math.round(spDraft || 0));
 
       onUpdatePhone((prev) => {
+        const prevStats = prev.creatorStats;
+        const calDiffs = [
+          `Khu vực: ${prev.activeRegion || activeRegion} → ${nextRegion}`,
+          `Instagram: ${formatCompactCountDot(prevStats?.instaFollowers ?? fame.instaFollowers)} → ${formatCompactCountDot(safeInsta)}`,
+          `YouTube: ${formatCompactCountDot(prevStats?.youtubeSubscribers ?? fame.youtubeSubscribers)} → ${formatCompactCountDot(safeYt)}`,
+          `Spotify Listeners: ${formatCompactCountDot(prevStats?.spotifyMonthlyListeners ?? fame.spotifyMonthlyListeners)} → ${formatCompactCountDot(safeSp)}`,
+        ];
+        const snap = createAssistantUndoSnapshot(
+          prev,
+          `Hiệu chỉnh Fame & Khu vực (${getShowbizRegionMeta(nextRegion).shortLabel})`,
+          calDiffs,
+        );
         const patched: ShowbizPhoneState = {
           ...prev,
           activeRegion: nextRegion,
+          assistantUndoSnapshot: snap,
           manualStatsOverride: {
             instaFollowers: safeInsta,
             youtubeSubscribers: safeYt,
@@ -1663,7 +2689,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
       });
 
       onShowBanner?.(
-        `Đã hiệu chỉnh khu vực ${getShowbizRegionMeta(nextRegion).shortLabel} · IG ${formatCompactCountDot(safeInsta)} · YT ${formatCompactCountDot(safeYt)} · Spotify ${formatCompactCountDot(safeSp)} (ngoài mạch truyện).`,
+        `Đã hiệu chỉnh khu vực ${getShowbizRegionMeta(nextRegion).shortLabel} · IG ${formatCompactCountDot(safeInsta)} · YT ${formatCompactCountDot(safeYt)} · Spotify ${formatCompactCountDot(safeSp)} (đã lưu snapshot hoàn tác).`,
         'info',
       );
     };
@@ -1733,7 +2759,78 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
             {tab === 'diagnostics' ? (
               <>
-                {/* 4 Tùy chọn Làm sạch dữ liệu nhanh — lưu bền vững, không gián đoạn mạch truyện */}
+                {/* Thanh chọn chế độ Chẩn đoán vs Can thiệp trực tiếp + Nút Hoàn tác Snapshot */}
+                <div className="space-y-2 rounded-2xl border border-indigo-400/25 bg-[#101829] p-3">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAssistantMode('diagnose')}
+                      className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-[11px] font-bold ring-1 ring-inset transition-colors ${
+                        assistantMode === 'diagnose'
+                          ? 'bg-sky-500/25 text-sky-100 ring-sky-400/50'
+                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.08] hover:text-slate-200'
+                      }`}
+                    >
+                      <SearchCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>Chế độ chẩn đoán</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssistantMode('apply')}
+                      className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-[11px] font-bold ring-1 ring-inset transition-colors ${
+                        assistantMode === 'apply'
+                          ? 'bg-amber-500/25 text-amber-100 ring-amber-400/55'
+                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.08] hover:text-slate-200'
+                      }`}
+                    >
+                      <Zap className="h-3.5 w-3.5 shrink-0" />
+                      <span>Can thiệp trực tiếp</span>
+                    </button>
+                  </div>
+                  <p className="text-[10.5px] leading-relaxed text-slate-400">
+                    {assistantMode === 'diagnose'
+                      ? 'Đang ở chế độ Chẩn đoán: Trợ lý chỉ phân tích, báo lỗi & đề xuất phương án (không tự đổi state).'
+                      : 'Đang ở chế độ Can thiệp trực tiếp: Thực thi thẳng lên state/save (Showbiz, BXH, Doanh thu, MXH, Báo chí, NPC, Hợp đồng, Studio/Lyric), tự tạo snapshot Hoàn tác & báo rõ Cũ → Mới.'}
+                  </p>
+
+                  {phone.assistantUndoSnapshot && (
+                    <div className="rounded-xl border border-rose-400/30 bg-rose-500/[0.08] p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-[11px] font-bold text-rose-100">
+                            Snapshot trước lần sửa gần nhất
+                          </div>
+                          <div className="truncate text-[10px] text-rose-200/80">
+                            {phone.assistantUndoSnapshot.label}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyAction) || chatBusy}
+                          onClick={() => handleUndoLastAssistantFix()}
+                          className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-rose-500/30 px-2.5 text-[11px] font-bold text-rose-50 ring-1 ring-inset ring-rose-400/50 hover:bg-rose-500/45 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                          <span>Hoàn tác lần sửa của trợ lý</span>
+                        </button>
+                      </div>
+                      {phone.assistantUndoSnapshot.diffs &&
+                        phone.assistantUndoSnapshot.diffs.length > 0 && (
+                          <div className="mt-1.5 space-y-0.5 text-[10px] text-rose-100/85">
+                            {phone.assistantUndoSnapshot.diffs
+                              .slice(0, 3)
+                              .map((diffLine, idx) => (
+                                <div key={`undo_d_${idx}`} className="truncate">
+                                  • {diffLine}
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 6 Tùy chọn Làm sạch & Can thiệp nhanh — lưu bền vững, có snapshot hoàn tác */}
                 <div className="space-y-2 rounded-2xl border border-amber-400/20 bg-[#101829] p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
@@ -1745,7 +2842,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                         <strong className="text-sky-200">
                           {getShowbizRegionMeta(activeRegion).shortLabel}
                         </strong>{' '}
-                        · Lưu vào save, không đụng mạch truyện
+                        · Lưu vào save, có snapshot hoàn tác
                       </div>
                     </div>
                     <button
@@ -1762,6 +2859,53 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction) || chatBusy}
+                      onClick={() =>
+                        void applyFixActions([], undefined, {
+                          busyKey: 'sync_bb_eco',
+                          structuredActions: [
+                            { type: 'SYNC_BILLBOARD_ECOSYSTEM', refreshCharts: true },
+                          ],
+                        })
+                      }
+                      className="flex min-h-[54px] flex-col items-start justify-center rounded-xl bg-emerald-500/16 px-2.5 py-2 text-left text-emerald-100 ring-1 ring-inset ring-emerald-400/35 transition-colors hover:bg-emerald-500/26 disabled:opacity-50"
+                    >
+                      <div className="flex w-full items-center gap-1.5">
+                        {busyAction === 'sync_bb_eco' ? (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <Zap className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="text-[11px] font-bold leading-tight">
+                          Đồng bộ Billboard → Bank
+                        </span>
+                      </div>
+                      <span className="mt-0.5 line-clamp-1 text-[9.5px] text-slate-300/85">
+                        Distro · Spotify · YT · Báo · Royalty
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction) || chatBusy}
+                      onClick={() =>
+                        void handleSendFixChat(
+                          'Cập nhật & xuất báo cáo lịch trống gửi Quản lý',
+                        )
+                      }
+                      className="flex min-h-[54px] flex-col items-start justify-center rounded-xl bg-indigo-500/16 px-2.5 py-2 text-left text-indigo-100 ring-1 ring-inset ring-indigo-400/35 transition-colors hover:bg-indigo-500/26 disabled:opacity-50"
+                    >
+                      <div className="flex w-full items-center gap-1.5">
+                        <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                        <span className="text-[11px] font-bold leading-tight">
+                          Xuất báo cáo Quản lý
+                        </span>
+                      </div>
+                      <span className="mt-0.5 line-clamp-1 text-[9.5px] text-slate-300/85">
+                        HĐ đang vướng &amp; lịch còn trống
+                      </span>
+                    </button>
                     {(
                       [
                         {

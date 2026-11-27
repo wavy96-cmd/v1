@@ -15,6 +15,7 @@ import {
   isForeignCreatorForRegion,
   resolveActiveFourBarFocus,
   resolveShowbizRegion,
+  sliceLyricsIntoFourBarBlocks,
 } from './showbizRegionEngine';
 import { getStoryBoundCompanionFromState } from './storage';
 
@@ -187,6 +188,20 @@ function resolveMainIdentityLightweight(
   return { realName, displayName, handle, keySet };
 }
 
+function formatFourBarSegmentsForPrompt(lyrics: string, maxBlocks = 4): string {
+  const blocks = sliceLyricsIntoFourBarBlocks(lyrics || '');
+  if (blocks.length === 0) return '';
+  return blocks
+    .slice(0, maxBlocks)
+    .map((b, idx) => {
+      const startBar = idx * 4 + 1;
+      const endBar = startBar + Math.max(1, b.lines.length) - 1;
+      const compactLines = b.lines.map((l) => compactClip(l, 72)).join(' / ');
+      return `  • [4 bar #${idx + 1} · Bar ${startBar}-${endBar}]: "${compactLines}"`;
+    })
+    .join('\n');
+}
+
 function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
   const statsParts: string[] = [];
   if (rel.viewsCount > 0) {
@@ -194,6 +209,12 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
   }
   if ((rel.spotifyStreams || 0) > 0) {
     statsParts.push(`${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify`);
+  }
+  if (rel.billboardCurrentRank) {
+    statsParts.push(`Billboard #${rel.billboardCurrentRank}`);
+  }
+  if (rel.audioQualityScore) {
+    statsParts.push(`Âm thanh ${rel.audioQualityScore}/100`);
   }
   const epTracks = Array.isArray(rel.tracks) ? rel.tracks : [];
   const epTag = epTracks.length > 0 ? ` · EP ${epTracks.length} bài` : '';
@@ -211,6 +232,10 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
           .join(', ')
       : '';
 
+  const fourBarBreakdown = !epTrackPreview && rel.lyrics?.trim()
+    ? formatFourBarSegmentsForPrompt(rel.lyrics, 4)
+    : '';
+
   const focusRaw =
     rel.lyricBarFocusText?.trim() ||
     resolveActiveFourBarFocus(rel.lyrics || '', rel.lyricBarPresetId);
@@ -227,7 +252,9 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
     : '';
   const conceptCompact = compactClip(rel.description, 85);
   const distTag = rel.distributorName ? ` · ${rel.distributorName}` : '';
-  return `- "${rel.title}" — ${rel.artistName} (${rel.genre}${epTag}${distTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}${epTrackPreview ? ` | Tracklist: ${epTrackPreview}` : ''}${!epTrackPreview && focusCompact ? ` | 4-bar nổi bật: "${focusCompact}"` : ''}`;
+  const wavTag = rel.sourceWavFileName ? ` · file ${rel.sourceWavFileName}` : '';
+  const baseLine = `- "${rel.title}" — ${rel.artistName} (${rel.genre}${epTag}${distTag}${wavTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}${epTrackPreview ? ` | Tracklist: ${epTrackPreview}` : ''}${!epTrackPreview && !fourBarBreakdown && focusCompact ? ` | 4-bar nổi bật: "${focusCompact}"` : ''}`;
+  return fourBarBreakdown ? `${baseLine}\n${fourBarBreakdown}` : baseLine;
 }
 
 function collectMainNpcInteractionMemory(
@@ -669,11 +696,22 @@ export function buildShowbizPovContextBlock(
     sections.push(`Chủ đề / Drama / Tin tức đang hot trên Showbiz Phone:\n${buzzLines.join('\n')}`);
   }
 
-  // C. Recent Music Releases (max 2, with concept + 4-bar / lyric focus)
+  // C. Recent Music Releases & Unreleased Studio .wav files (with 4-bar lyric breakdown for NPC listening)
   const recentReleases = (phone.musicReleases || []).slice(0, 2);
+  const hasRichFourBarLyrics = recentReleases.some((r) => Boolean(r.lyrics?.trim()));
   if (recentReleases.length > 0) {
     sections.push(
-      `Nhạc mới phát hành gần đây (kèm concept / 4 bar nổi bật):\n${recentReleases.map(formatReleaseCompactLine).join('\n')}`,
+      `Nhạc mới phát hành gần đây (đính kèm file .wav & phân đoạn lyric từng 4 bar cho NPC nghe):\n${recentReleases.map(formatReleaseCompactLine).join('\n')}`,
+    );
+  }
+  const unreleasedWavs = (phone.economy?.studioWavFiles || [])
+    .filter((w) => !w.releasedToDistro)
+    .slice(0, 1);
+  if (unreleasedWavs.length > 0) {
+    const w = unreleasedWavs[0];
+    const wavBars = w.lyrics?.trim() ? formatFourBarSegmentsForPrompt(w.lyrics, 3) : '';
+    sections.push(
+      `Bản thu .wav mới trong Phòng thu Studio:\n- ${w.fileName} ("${w.title}" · ${w.genre} · Chất lượng ${w.audioQualityScore}/100 · Mix: ${w.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${w.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'} / Phối khí: ${w.arrangementStatus === 'arranged' ? 'Hoàn chỉnh' : 'Nháp'})${wavBars ? `\n${wavBars}` : ''}`,
     );
   }
 
@@ -742,13 +780,14 @@ export function buildShowbizPovContextBlock(
       'Quy tắc nhập vai khi cắt cảnh / chuyển góc nhìn Showbiz:',
       `- Thế giới vận hành độc lập theo đúng khu vực ${regionMeta.shortLabel}: Idol/nghệ sĩ/streamer có lịch trình, cá tính, vị thế và câu chuyện riêng (tour, thu âm, stream, báo chí) — KHÔNG viết như thể mọi suy nghĩ hay cuộc trò chuyện của họ đều xoay quanh Main.`,
       '- Nối tiếp ký ức tự nhiên: Nếu ở trên có lịch sử DM, chat nhóm, bình luận MXH/nhạc hoặc trí nhớ truyện với Main, nhân vật ĐƯỢC PHÉP nhớ chính xác chi tiết đó (ví dụ đã đọc DM, thấy Main comment vào bài/track, ấn tượng 4-bar lyric hoặc còn bận/tò mò/khó chịu theo đúng độ thân thiết) mà không tự mâu thuẫn.',
+      '- QUY TẮC NPC NGHE NHẠC TỪNG 4 BAR: Khi cắt cảnh sang các NPC / Idol / Producer / Fan đang nghe bài hát hoặc file .wav của Main, hãy để họ nghe và phản hồi tuần tự theo từng đoạn lyric 4 bar (4 bar #1 → 4 bar #2 → 4 bar #3...), trích dẫn tự nhiên câu chữ thật trong lyric cùng cảm nhận về chất lượng thu âm/mix/master.',
       '- Nếu chưa có tương tác trước đó và Main vẫn ở giai đoạn Mục tiêu triệu sub / Ngoài Top 100, tuyệt đối không cho siêu sao tự nhiên biết rõ hay săn đón Main vô lý.',
     ].join('\n'),
   );
 
-  // Enforce strict token/char cap so we never bloat the main story prompt
+  // Enforce token/char cap while preserving 4-bar lyric segments when present
   const joined = sections.join('\n\n');
-  const MAX_SHOWBIZ_POV_CHARS = 1850;
+  const MAX_SHOWBIZ_POV_CHARS = hasRichFourBarLyrics || unreleasedWavs.length > 0 ? 2750 : 1950;
   if (joined.length <= MAX_SHOWBIZ_POV_CHARS) {
     return joined;
   }

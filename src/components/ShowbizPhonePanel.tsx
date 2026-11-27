@@ -110,6 +110,7 @@ import {
   markContractOffersViewed,
   syncContractsAndBrandStockWithStory,
 } from '../utils/showbizContracts';
+import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
 import {
   SHOWBIZ_WALLPAPER_THEMES,
   computeShowbizNetWorthSummary,
@@ -1975,6 +1976,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   const [activeTab, setActiveTab] = useState<PhoneTab>(
     requestedTab?.tab || 'home',
   );
+  const [preselectedDistributorWavId, setPreselectedDistributorWavId] =
+    useState<string | null>(null);
   const activeTabRef = useRef<PhoneTab>(activeTab);
   activeTabRef.current = activeTab;
   const mainTabsRef = useScrollActiveTabIntoView(activeTab);
@@ -4003,10 +4006,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         workingPhone.posts.length,
       ].join('|');
 
-      const regMeta = getShowbizRegionMeta(resolvedReg);
-      const summary = `${regMeta.shortLabel} · ${workingPhone.contacts.length} liên hệ · ${reCount} BĐS · ${carCount} xe · Insta ${formatCompactMediaCount(finalCreatorStats.instaFollowers)} · YT ${formatCompactMediaCount(finalCreatorStats.youtubeSubscribers)}`;
-
-      const finalPhone: ShowbizPhoneState = {
+      const baseFinalPhone: ShowbizPhoneState = {
         ...workingPhone,
         activeRegion: resolvedReg,
         economy: refreshedEconomy,
@@ -4018,21 +4018,33 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         lastSyncedAt: now,
         oneTapSyncCompletedAt: now,
         oneTapSyncSaveFingerprint: finalFingerprint,
+      };
+
+      const fullEcoSync = syncShowbizEcosystemFull(curState, baseFinalPhone, {
+        refreshCharts: false,
+        reason: 'one_tap_full_sync',
+      });
+      const syncedFinalPhone = fullEcoSync.nextPhone;
+      const syncedStats = syncedFinalPhone.creatorStats || finalCreatorStats;
+      const regMeta = getShowbizRegionMeta(resolvedReg);
+      const summary = `${regMeta.shortLabel} · ${syncedFinalPhone.contacts.length} liên hệ · ${reCount} BĐS · ${carCount} xe · Insta ${formatCompactMediaCount(syncedStats.instaFollowers)} · YT ${formatCompactMediaCount(syncedStats.youtubeSubscribers)}${fullEcoSync.deltaRoyaltyUsd >= 1 ? ` · +$${Math.round(fullEcoSync.deltaRoyaltyUsd).toLocaleString('en-US')} royalty` : ''}`;
+
+      const finalPhone: ShowbizPhoneState = {
+        ...syncedFinalPhone,
         oneTapSyncSummary: summary,
       };
 
       onUpdatePhone((prev) => ({
         ...finalPhone,
-        // Bảo toàn 100% kho nhạc đã upload + ảnh bìa avatar nhỏ riêng, lịch sử phân phối, tin tức, blocklist & lịch sử chat trợ lý
-        musicReleases: prev.musicReleases ?? finalPhone.musicReleases,
-        distributionHistory:
-          prev.distributionHistory ?? finalPhone.distributionHistory,
-        newsArticles: prev.newsArticles ?? finalPhone.newsArticles,
+        // Đồng bộ đầy đủ musicReleases, distributionHistory, newsArticles, posts, economy từ syncShowbizEcosystemFull;
+        // chỉ bảo toàn các cấu hình cục bộ không nằm trong luồng đồng bộ
         wallpaper: prev.wallpaper ?? finalPhone.wallpaper,
         blockedShowbizNames:
           prev.blockedShowbizNames ?? finalPhone.blockedShowbizNames,
         assistantChatHistory:
           prev.assistantChatHistory ?? finalPhone.assistantChatHistory,
+        assistantUndoSnapshot:
+          prev.assistantUndoSnapshot ?? finalPhone.assistantUndoSnapshot,
       }));
 
       if (!selectedContactId && finalPhone.contacts[0]) {
@@ -8675,6 +8687,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           onUpdatePhone={onUpdatePhone}
           onBridgeToStory={onBridgeToStory}
           onOpenSpotify={() => setActiveTab('spotify')}
+          preselectedWavId={preselectedDistributorWavId}
+          onClearPreselectedWav={() => setPreselectedDistributorWavId(null)}
           onShowBanner={onShowBanner}
         />
       )}
@@ -8702,6 +8716,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           onClearRequestedSubTab={handleClearRequestedMarketSubTab}
           onOpenContracts={() => setActiveTab('contracts')}
           onUpdateEconomy={handleUpdateEconomy}
+          onUpdatePhone={onUpdatePhone}
           onBridgeToStory={onBridgeToStory}
           onShowBanner={onShowBanner}
         />
@@ -8730,8 +8745,22 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           economy={economy}
           onOpenContracts={() => setActiveTab('contracts')}
           onOpenStocks={handleOpenStocks}
+          onOpenDistributorWithWav={(wavId) => {
+            setPreselectedDistributorWavId(wavId);
+            setActiveTab('distributor');
+          }}
           onOpenLightbox={stableOpenLightbox}
           onUpdateEconomy={handleUpdateEconomy}
+          onAdvanceStoryClock={
+            onAdvanceStoryClock
+              ? (mins) => {
+                  onAdvanceStoryClock(
+                    mins,
+                    'Thu âm / Mix / Master tại Phòng thu Studio',
+                  );
+                }
+              : undefined
+          }
           onBridgeToStory={onBridgeToStory}
           onShowBanner={onShowBanner}
         />

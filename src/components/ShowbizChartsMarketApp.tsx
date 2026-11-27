@@ -59,6 +59,7 @@ import {
   getShowbizRegionMeta,
   resolveShowbizRegion,
 } from '../utils/showbizRegionEngine';
+import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
 import { CurrencyInput } from './CurrencyInput';
 import { VirtualList } from './VirtualList';
 
@@ -74,6 +75,9 @@ interface ShowbizChartsMarketAppProps {
   onOpenContracts?: () => void;
   onUpdateEconomy: (
     updater: (prev: ShowbizEconomyState) => ShowbizEconomyState,
+  ) => void;
+  onUpdatePhone?: (
+    updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
   ) => void;
   onBridgeToStory: (storyPrompt: string) => void;
   onShowBanner?: (text: string, type?: 'info' | 'err') => void;
@@ -248,6 +252,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   onClearRequestedSubTab,
   onOpenContracts,
   onUpdateEconomy,
+  onUpdatePhone,
   onBridgeToStory,
   onShowBanner,
 }) => {
@@ -480,44 +485,65 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   const handleRefresh = () => {
     const scope =
       subTab === 'billboard' || subTab === 'melon' ? 'charts' : 'market';
-    onUpdateEconomy((prev) => {
-      const refreshed = refreshShowbizChartsAndMarket(state, phone, scope);
-      if (scope !== 'charts') return refreshed;
-      const carryCovers = (
-        prevList: ShowbizMusicChartEntry[],
-        nextList: ShowbizMusicChartEntry[],
-      ) => {
-        const bySig = new Map<string, string>();
-        for (const item of prevList) {
-          if (isValidItunesCoverUrl(item.coverUrl)) {
-            bySig.set(
-              `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`,
-              item.coverUrl.trim(),
-            );
-          }
+
+    const carryCovers = (
+      prevList: ShowbizMusicChartEntry[],
+      nextList: ShowbizMusicChartEntry[],
+    ) => {
+      const bySig = new Map<string, string>();
+      for (const item of prevList) {
+        if (isValidItunesCoverUrl(item.coverUrl)) {
+          bySig.set(
+            `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`,
+            item.coverUrl.trim(),
+          );
         }
-        return nextList.map((item) => {
-          if (isValidItunesCoverUrl(item.coverUrl)) return item;
-          const sig = `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`;
-          const kept = bySig.get(sig);
-          if (kept) return { ...item, coverUrl: kept };
-          // Strip any non-iTunes fallback/save/Main avatar accidentally stored in coverUrl
-          if (item.coverUrl) {
-            const { coverUrl: _drop, ...rest } = item;
-            return rest;
-          }
-          return item;
-        });
-      };
-      return {
-        ...refreshed,
-        billboard: carryCovers(prev.billboard || [], refreshed.billboard || []),
-        melon: carryCovers(prev.melon || [], refreshed.melon || []),
-      };
-    });
+      }
+      return nextList.map((item) => {
+        if (isValidItunesCoverUrl(item.coverUrl)) return item;
+        const sig = `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`;
+        const kept = bySig.get(sig);
+        if (kept) return { ...item, coverUrl: kept };
+        if (item.coverUrl) {
+          const { coverUrl: _drop, ...rest } = item;
+          return rest;
+        }
+        return item;
+      });
+    };
+
+    let syncSummary = '';
+    if (scope === 'charts' && onUpdatePhone) {
+      onUpdatePhone((prevPhone) => {
+        const prevEco = prevPhone.economy || economy;
+        const refreshed = refreshShowbizChartsAndMarket(state, prevPhone, 'charts');
+        const ecoWithCovers: ShowbizEconomyState = {
+          ...refreshed,
+          billboard: carryCovers(prevEco.billboard || [], refreshed.billboard || []),
+          melon: carryCovers(prevEco.melon || [], refreshed.melon || []),
+        };
+        const synced = syncShowbizEcosystemFull(
+          state,
+          { ...prevPhone, economy: ecoWithCovers },
+          { refreshCharts: false, reason: 'charts_refresh' },
+        );
+        syncSummary = synced.summary;
+        return synced.nextPhone;
+      });
+    } else {
+      onUpdateEconomy((prev) => {
+        const refreshed = refreshShowbizChartsAndMarket(state, phone, scope);
+        if (scope !== 'charts') return refreshed;
+        return {
+          ...refreshed,
+          billboard: carryCovers(prev.billboard || [], refreshed.billboard || []),
+          melon: carryCovers(prev.melon || [], refreshed.melon || []),
+        };
+      });
+    }
 
     if (scope === 'charts') {
-      // Force re-scan of all chart entries lacking a valid iTunes coverUrl (including fallback/save/Main rows)
+      // Force re-scan of all chart entries lacking a valid iTunes coverUrl
       fetchedChartCoverIdsRef.current.clear();
       forceRetryCoversRef.current = true;
       setMcItunesMissedIds((prev) => (prev.size > 0 ? new Set() : prev));
@@ -533,7 +559,9 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
     onShowBanner?.(
       scope === 'charts'
-        ? 'Đã làm mới BXH âm nhạc & đang quét lại ảnh bìa iTunes cho các ca khúc chưa có bìa đĩa.'
+        ? syncSummary
+          ? `Đã đồng bộ BXH & toàn bộ hệ sinh thái: ${syncSummary}`
+          : 'Đã làm mới BXH âm nhạc & đang quét lại ảnh bìa iTunes.'
         : 'Đã cập nhật bảng giá Chứng khoán & Coin theo nhịp thị trường.',
       'info',
     );
@@ -548,19 +576,39 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       onShowBanner?.('Hãy nhập tên ca khúc muốn đưa lên BXH.', 'err');
       return;
     }
-    onUpdateEconomy((prev) =>
-      addTrackToShowbizChart(prev, {
-        board,
-        title,
-        artist,
-        storyNote: trackNote.trim() || undefined,
-      }),
-    );
+    let syncNote = '';
+    if (onUpdatePhone) {
+      onUpdatePhone((prevPhone) => {
+        const prevEco = prevPhone.economy || economy;
+        const withTrackEco = addTrackToShowbizChart(prevEco, {
+          board,
+          title,
+          artist,
+          storyNote: trackNote.trim() || undefined,
+        });
+        const synced = syncShowbizEcosystemFull(
+          state,
+          { ...prevPhone, economy: withTrackEco },
+          { refreshCharts: false, reason: 'chart_add_track' },
+        );
+        syncNote = synced.deltaRoyaltyUsd >= 1 ? ` · ${synced.summary}` : '';
+        return synced.nextPhone;
+      });
+    } else {
+      onUpdateEconomy((prev) =>
+        addTrackToShowbizChart(prev, {
+          board,
+          title,
+          artist,
+          storyNote: trackNote.trim() || undefined,
+        }),
+      );
+    }
     setTrackTitle('');
     setTrackNote('');
     setReleaseOpen(false);
     onShowBanner?.(
-      `Đã đưa "${title}" (${artist}) lên ${board === 'billboard' ? 'Billboard Hot 100' : regionMeta.regionalChartTitle}.`,
+      `Đã đưa "${title}" (${artist}) lên ${board === 'billboard' ? 'Billboard Hot 100' : regionMeta.regionalChartTitle}${syncNote}.`,
       'info',
     );
   };

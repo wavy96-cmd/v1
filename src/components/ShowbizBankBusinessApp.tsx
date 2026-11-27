@@ -7,22 +7,30 @@ import {
   Building2,
   Camera,
   Car,
+  Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   CreditCard,
   Disc3,
+  FileAudio,
   FileSignature,
   Home,
   Landmark,
   Lock,
+  Mic,
   Plus,
+  Radio,
   ReceiptText,
   ShoppingBag,
+  Sliders,
   Sparkles,
   Trash2,
   TrendingDown,
   TrendingUp,
+  Upload,
   Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -30,11 +38,13 @@ import type {
   PersonalGarageVehicle,
   PersonalRealEstateItem,
   PersonalStudioEquipmentItem,
+  PersonalStudioEquipmentSlotType,
   ShowbizBankAccountMode,
   ShowbizBusinessCategory,
   ShowbizBusinessVenture,
   ShowbizEconomyState,
   ShowbizPhoneState,
+  ShowbizStudioWavFile,
 } from '../types/ark';
 import {
   SHOWBIZ_BUSINESS_TEMPLATES,
@@ -47,27 +57,37 @@ import {
   buyShowbizStudioEquipment,
   computeInitialBrandSharePriceUsd,
   computeShowbizNetWorthSummary,
+  computeShowbizStudioMetrics,
+  computeWavQualityFromStages,
+  createShowbizStudioWavFile,
+  deleteShowbizStudioWavFile,
   exitShowbizBusinessVenture,
+  formatStudioDurationLabel,
   formatUsd,
   formatVndApprox,
   foundMainShowbizCompany,
   getBusinessCategoryLabel,
+  inferStudioGearMetadata,
   launchShowbizBusinessVenture,
   makeCompanyTicker,
   recordShowbizBankTransaction,
   removePersonalEquipmentItem,
+  renameShowbizStudio,
   sellShowbizGarageVehicle,
   sellShowbizRealEstate,
   sellShowbizStudioEquipment,
   settleShowbizBusinessCycle,
+  toggleStudioEquipmentEquipped,
   transferBetweenShowbizAccounts,
   updateShowbizAssetImage,
+  updateShowbizStudioWavFile,
 } from '../utils/showbizEconomy';
 import {
   VEHICLE_TYPE_OPTIONS,
   getVehicleTypeLabel,
 } from '../utils/characterPreset';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
+import { sliceLyricsIntoFourBarBlocks } from '../utils/showbizRegionEngine';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { CurrencyInput } from './CurrencyInput';
 
@@ -174,6 +194,8 @@ interface ShowbizBankBusinessAppProps {
   economy: ShowbizEconomyState;
   onOpenContracts?: () => void;
   onOpenStocks?: () => void;
+  onOpenDistributorWithWav?: (wavId: string) => void;
+  onAdvanceStoryClock?: (minutes: number) => void;
   onOpenLightbox?: (url: string) => void;
   onUpdateEconomy: (
     updater: (prev: ShowbizEconomyState) => ShowbizEconomyState,
@@ -181,6 +203,16 @@ interface ShowbizBankBusinessAppProps {
   onBridgeToStory: (storyPrompt: string) => void;
   onShowBanner?: (text: string, type?: 'info' | 'err') => void;
 }
+
+const STUDIO_SLOT_LABELS: Record<PersonalStudioEquipmentSlotType, string> = {
+  mic: 'Micro & Preamp',
+  mixer: 'Bàn Mixer / Interface',
+  acoustic: 'Cách âm & Loa kiểm âm',
+  mastering: 'Hệ thống Mastering',
+  instrument: 'Nhạc cụ & Synth',
+  catalog: 'Master Catalog',
+  other: 'Phụ kiện Studio',
+};
 
 type BankActionDrawer = 'none' | 'record' | 'transfer' | 'new_venture';
 type BankInnerTab = 'ventures' | 'assets' | 'ledger';
@@ -191,6 +223,8 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   economy,
   onOpenContracts,
   onOpenStocks,
+  onOpenDistributorWithWav,
+  onAdvanceStoryClock,
   onOpenLightbox,
   onUpdateEconomy,
   onBridgeToStory,
@@ -270,6 +304,25 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     useState<PersonalStudioEquipmentItem['category']>('studio');
   const [newEqValue, setNewEqValue] = useState<number>(15000);
   const [newEqPurchaseReal, setNewEqPurchaseReal] = useState(true);
+
+  // Interactive Studio Room & Recording (.wav) state
+  const [studioRoomOpen, setStudioRoomOpen] = useState(true);
+  const [editingStudioName, setEditingStudioName] = useState(false);
+  const [studioNameDraft, setStudioNameDraft] = useState(
+    economy.studioName || 'Phòng thu Studio riêng',
+  );
+  const [recordDrawerOpen, setRecordDrawerOpen] = useState(false);
+  const [wavTitle, setWavTitle] = useState('');
+  const [wavGenre, setWavGenre] = useState('Hip-Hop / R&B');
+  const [wavLyrics, setWavLyrics] = useState('');
+  const [wavDurationMinutes, setWavDurationMinutes] = useState<number>(180);
+  const [wavDoArrange, setWavDoArrange] = useState(true);
+  const [wavDoMix, setWavDoMix] = useState(true);
+  const [wavDoMaster, setWavDoMaster] = useState(true);
+  const [wavArrangementNote, setWavArrangementNote] = useState('');
+  const [wavBridgeToStory, setWavBridgeToStory] = useState(true);
+  const [expandedWavId, setExpandedWavId] = useState<string | null>(null);
+
   const assetImageInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImageTargetRef = useRef<{
     kind: 'realestate' | 'garage' | 'equipment';
@@ -279,6 +332,25 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const netWorth = useMemo(
     () => computeShowbizNetWorthSummary(economy),
     [economy],
+  );
+  const studioMetrics = useMemo(
+    () => computeShowbizStudioMetrics(economy),
+    [economy],
+  );
+  const studioWavFiles = economy.studioWavFiles || [];
+  const wavLyricFourBars = useMemo(
+    () => sliceLyricsIntoFourBarBlocks(wavLyrics),
+    [wavLyrics],
+  );
+  const previewWavQuality = useMemo(
+    () =>
+      computeWavQualityFromStages(
+        studioMetrics.audioQualityScore,
+        wavDoMix ? 'mixed' : 'raw',
+        wavDoMaster ? 'mastered' : 'unmastered',
+        wavDoArrange ? 'arranged' : 'draft',
+      ),
+    [studioMetrics.audioQualityScore, wavDoMix, wavDoMaster, wavDoArrange],
   );
 
   const activeContractsCount = useMemo(
@@ -588,6 +660,12 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
         category: item.category,
         priceUsd: item.marketPriceUsd,
         note: item.note,
+        slotType: item.slotType,
+        audioQualityBonus: item.audioQualityBonus,
+        mixBonus: item.mixBonus,
+        masterBonus: item.masterBonus,
+        arrangementBonus: item.arrangementBonus,
+        equippedInStudio: false,
       },
       accountMode,
     );
@@ -596,10 +674,120 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       return;
     }
     onUpdateEconomy(() => res.nextEconomy!);
-    setShowStudioMarket(false);
+    setStudioRoomOpen(true);
     onShowBanner?.(
-      `Đã mua "${item.name}" (${formatUsd(item.marketPriceUsd)}) — đã trừ tiền thật và ghi sao kê.`,
+      `Đã mua "${item.name}" — trừ đúng ${formatUsd(item.marketPriceUsd)} (còn ${formatUsd(res.remainingBalanceUsd ?? 0)}). Mở Phòng thu Studio để bấm lắp đặt!`,
       'info',
+    );
+  };
+
+  const handleToggleEquipStudioGear = (eq: PersonalStudioEquipmentItem) => {
+    const meta = inferStudioGearMetadata(eq);
+    const willEquip = !meta.isEquipped;
+    onUpdateEconomy((prev) => toggleStudioEquipmentEquipped(prev, eq.id, willEquip));
+    onShowBanner?.(
+      willEquip
+        ? `Đã lắp "${eq.name}" vào Phòng thu (+${formatUsd(eq.estimatedValueUsd)}, +${meta.audioQualityBonus} điểm âm thanh).`
+        : `Đã tháo "${eq.name}" khỏi Phòng thu về kho thiết bị.`,
+      'info',
+    );
+  };
+
+  const handleSaveStudioName = () => {
+    onUpdateEconomy((prev) => renameShowbizStudio(prev, studioNameDraft));
+    setEditingStudioName(false);
+    onShowBanner?.('Đã cập nhật tên Phòng thu Studio.', 'info');
+  };
+
+  const handleCreateStudioWav = () => {
+    if (!wavTitle.trim()) {
+      onShowBanner?.('Hãy nhập tên bản thu âm trước khi xuất file .wav.', 'err');
+      return;
+    }
+    const clock = state.memory?.storyClock;
+    const storyTimeLabel = clock
+      ? `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')} · ${clock.day}/${clock.month}/${clock.year}`
+      : undefined;
+    const res = createShowbizStudioWavFile(economy, {
+      title: wavTitle,
+      genre: wavGenre,
+      lyrics: wavLyrics,
+      durationMinutes: wavDurationMinutes,
+      storyTimeLabel,
+      mixStatus: wavDoMix ? 'mixed' : 'raw',
+      masterStatus: wavDoMaster ? 'mastered' : 'unmastered',
+      arrangementStatus: wavDoArrange ? 'arranged' : 'draft',
+      arrangementNote: wavArrangementNote,
+      bridgedToStory: wavBridgeToStory,
+    });
+    if (!res.ok) {
+      onShowBanner?.(res.error, 'err');
+      return;
+    }
+    onUpdateEconomy(() => res.nextEconomy);
+    if (onAdvanceStoryClock && wavDurationMinutes > 0) {
+      onAdvanceStoryClock(wavDurationMinutes);
+    }
+    const wav = res.wavFile;
+    if (wavBridgeToStory) {
+      const stagesDone = [
+        'Thu âm vocal/nhạc cụ',
+        wav.arrangementStatus === 'arranged' ? 'Phối khí hoàn chỉnh' : 'Dựng beat nháp',
+        wav.mixStatus === 'mixed' ? 'Mix cân bằng âm sắc' : 'Chưa mix',
+        wav.masterStatus === 'mastered' ? 'Master xuất chuẩn phát hành' : 'Chưa master',
+      ].join(' → ');
+      const gearText =
+        wav.equippedGearNames && wav.equippedGearNames.length > 0
+          ? wav.equippedGearNames.slice(0, 5).join(', ')
+          : 'dàn thu cơ bản tại phòng thu';
+      const fourBarPreview = sliceLyricsIntoFourBarBlocks(wav.lyrics)
+        .slice(0, 3)
+        .map((b, idx) => `  [4 bar #${idx + 1}]: ${b.lines.join(' / ')}`)
+        .join('\n');
+      onBridgeToStory(
+        `[Lượt Truyện Phòng Thu Studio — Thu âm · Mix · Master · Xuất ${wav.fileName}]\n` +
+          `${mc.name} dành ${wav.durationLabel} trong "${wav.studioNameSnapshot || studioMetrics.studioName}" (trị giá ${formatUsd(wav.studioValueAtRecordUsd || studioMetrics.studioValueUsd)}, thiết bị đang lắp: ${gearText}) để thực hiện ca khúc "${wav.title}" (${wav.genre}).\n` +
+          `Quy trình hoàn thiện: ${stagesDone}.${wav.arrangementNote ? ` Ghi chú phối khí: ${wav.arrangementNote}.` : ''}\n` +
+          `Kết quả: Xuất thành công file ${wav.fileName} đạt chất lượng âm thanh ${wav.audioQualityScore}/100.\n` +
+          (fourBarPreview
+            ? `Các đoạn lyric (chia 4 bar) đã thu âm:\n${fourBarPreview}\n`
+            : '') +
+          `Hãy viết 1 lượt truyện sống động miêu tả trọn vẹn quá trình thu âm, điều chỉnh vocal trên micro, phối khí, mix & master và cảm xúc khi nghe lại file ${wav.fileName} hoàn chỉnh.`,
+      );
+    }
+    setWavTitle('');
+    setWavLyrics('');
+    setWavArrangementNote('');
+    setRecordDrawerOpen(false);
+    setExpandedWavId(wav.id);
+    onShowBanner?.(
+      `Đã xuất file ${wav.fileName} (${wav.audioQualityScore}/100 điểm âm thanh · ${wav.durationLabel}) vào Phòng thu Studio.`,
+      'info',
+    );
+  };
+
+  const handleToggleWavStage = (
+    wav: ShowbizStudioWavFile,
+    stage: 'mix' | 'master' | 'arrange',
+  ) => {
+    onUpdateEconomy((prev) =>
+      updateShowbizStudioWavFile(prev, wav.id, {
+        ...(stage === 'mix'
+          ? { mixStatus: wav.mixStatus === 'mixed' ? 'raw' : 'mixed' }
+          : {}),
+        ...(stage === 'master'
+          ? {
+              masterStatus:
+                wav.masterStatus === 'mastered' ? 'unmastered' : 'mastered',
+            }
+          : {}),
+        ...(stage === 'arrange'
+          ? {
+              arrangementStatus:
+                wav.arrangementStatus === 'arranged' ? 'draft' : 'arranged',
+            }
+          : {}),
+      }),
     );
   };
 
@@ -628,6 +816,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
           name: newEqName,
           category: newEqCat,
           priceUsd: newEqValue,
+          equippedInStudio: false,
         },
         accountMode,
       );
@@ -638,8 +827,9 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       onUpdateEconomy(() => res.nextEconomy!);
       setNewEqName('');
       setNewEqValue(15000);
+      setStudioRoomOpen(true);
       onShowBanner?.(
-        `Đã mua mới "${newEqName.trim()}" (${formatUsd(newEqValue)}) từ ${accountMode === 'company' ? 'Quỹ công ty' : 'TK Cá nhân'}.`,
+        `Đã mua "${newEqName.trim()}" — trừ đúng ${formatUsd(newEqValue)} (còn ${formatUsd(res.remainingBalanceUsd ?? 0)}).`,
         'info',
       );
       return;
@@ -1510,23 +1700,500 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
 
           {/* STUDIO / EQUIPMENT / CATALOG SECTION */}
           {assetSubView === 'equipment' && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="space-y-2.5">
+              {/* Top Studio Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="text-[11px] text-slate-300">
-                  Tổng giá trị Studio &amp; Gear:{' '}
+                  Giá trị Phòng thu đã lắp:{' '}
                   <span className="font-bold text-sky-300 tabular-nums">
-                    {formatUsd(netWorth.equipmentValueUsd)}
+                    {formatUsd(studioMetrics.studioValueUsd)}
+                  </span>
+                  <span className="ml-1.5 text-[10px] text-slate-400">
+                    (Tổng kho {formatUsd(netWorth.equipmentValueUsd)})
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowStudioMarket((v) => !v)}
-                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/22 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/32"
-                >
-                  <ShoppingBag className="h-3 w-3 shrink-0" />
-                  <span>{showStudioMarket ? 'Đóng cửa hàng' : 'Cửa hàng Studio'}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStudioRoomOpen((v) => !v)}
+                    className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold ring-1 ring-inset ${
+                      studioRoomOpen
+                        ? 'bg-indigo-500/28 text-indigo-100 ring-indigo-400/45'
+                        : 'bg-white/[0.06] text-slate-200 ring-white/[0.12] hover:bg-white/[0.12]'
+                    }`}
+                  >
+                    <Sliders className="h-3 w-3 shrink-0" />
+                    <span>{studioRoomOpen ? 'Thu gọn Phòng thu' : 'Mở Phòng thu Studio'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowStudioMarket((v) => !v)}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/22 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/32"
+                  >
+                    <ShoppingBag className="h-3 w-3 shrink-0" />
+                    <span>{showStudioMarket ? 'Đóng cửa hàng' : 'Cửa hàng Studio'}</span>
+                  </button>
+                </div>
               </div>
+
+              {/* INTERACTIVE STUDIO ROOM PANEL */}
+              {studioRoomOpen && (
+                <div className="space-y-2.5 rounded-2xl border border-indigo-400/30 bg-gradient-to-b from-[#131d36]/95 to-[#0c1324]/95 p-3 shadow-lg">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {editingStudioName ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={studioNameDraft}
+                            onChange={(e) => setStudioNameDraft(e.target.value)}
+                            className="w-full rounded-lg border border-indigo-400/40 bg-black/40 px-2 py-1 text-xs font-bold text-white focus:outline-none"
+                            placeholder="Tên phòng thu..."
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSaveStudioName}
+                            className="rounded-lg bg-emerald-500/25 px-2 py-1 text-[10.5px] font-bold text-emerald-100 ring-1 ring-inset ring-emerald-400/40"
+                          >
+                            Lưu
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Radio className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                          <span className="truncate text-[13px] font-extrabold text-white">
+                            {studioMetrics.studioName}
+                          </span>
+                          <span className="rounded-md bg-indigo-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-200 ring-1 ring-inset ring-indigo-400/35">
+                            {studioMetrics.tierLabel}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudioNameDraft(studioMetrics.studioName);
+                              setEditingStudioName(true);
+                            }}
+                            className="text-[10px] text-slate-400 underline hover:text-sky-300"
+                          >
+                            Đổi tên
+                          </button>
+                        </div>
+                      )}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] text-slate-300">
+                        <span>
+                          Định giá phòng thu:{' '}
+                          <strong className="text-emerald-300 tabular-nums">
+                            {formatUsd(studioMetrics.studioValueUsd)}
+                          </strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Đang lắp:{' '}
+                          <strong className="text-sky-200">
+                            {studioMetrics.equippedCount} thiết bị ({studioMetrics.micCount} micro)
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setRecordDrawerOpen((v) => !v)}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500/90 to-fuchsia-500/90 px-3 text-[11.5px] font-extrabold text-white shadow-md shadow-rose-950/40 transition-transform active:scale-95"
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                      <span>{recordDrawerOpen ? 'Đóng bảng Thu âm' : 'Thu âm'}</span>
+                    </button>
+                  </div>
+
+                  {/* Stacked Quality & Technical Stats */}
+                  <div className="grid grid-cols-5 gap-1.5 rounded-xl bg-black/30 p-2 ring-1 ring-inset ring-white/[0.06]">
+                    {[
+                      { label: 'Âm thanh', val: studioMetrics.audioQualityScore, color: 'text-emerald-300' },
+                      { label: 'Vocal', val: studioMetrics.vocalClarityScore, color: 'text-sky-300' },
+                      { label: 'Mix', val: studioMetrics.mixScore, color: 'text-indigo-300' },
+                      { label: 'Master', val: studioMetrics.masterScore, color: 'text-fuchsia-300' },
+                      { label: 'Phối khí', val: studioMetrics.arrangementScore, color: 'text-amber-300' },
+                    ].map((st) => (
+                      <div key={st.label} className="text-center">
+                        <div className="text-[9.5px] text-slate-400">{st.label}</div>
+                        <div className={`text-[13px] font-extrabold tabular-nums ${st.color}`}>
+                          {st.val}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* RECORDING -> MIX -> MASTER -> .WAV DRAWER */}
+                  {recordDrawerOpen && (
+                    <div className="space-y-2 rounded-xl border border-rose-400/35 bg-[#150f24]/95 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-rose-200">
+                          <Mic className="h-3.5 w-3.5 text-rose-400" />
+                          <span>Thu âm → Phối khí → Mix → Master → Xuất .wav</span>
+                        </div>
+                        <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200 tabular-nums">
+                          Dự kiến {previewWavQuality}/100 điểm
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                        <input
+                          type="text"
+                          value={wavTitle}
+                          onChange={(e) => setWavTitle(e.target.value)}
+                          placeholder="Tên bản thu / bài hát..."
+                          className="sm:col-span-2 rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11.5px] text-white placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={wavGenre}
+                          onChange={(e) => setWavGenre(e.target.value)}
+                          placeholder="Thể loại (VD: R&B, Rap)"
+                          className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11.5px] text-white placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-300">
+                          <Clock className="h-3 w-3 text-amber-300" />
+                          Thời gian làm việc:
+                        </span>
+                        {[60, 120, 180, 240, 360].map((mins) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => setWavDurationMinutes(mins)}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                              wavDurationMinutes === mins
+                                ? 'bg-amber-500/25 text-amber-100 ring-1 ring-inset ring-amber-400/45'
+                                : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {formatStudioDurationLabel(mins)}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-amber-200">
+                          <input
+                            type="checkbox"
+                            checked={wavDoArrange}
+                            onChange={(e) => setWavDoArrange(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded"
+                          />
+                          <span>Phối khí (+5)</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-indigo-200">
+                          <input
+                            type="checkbox"
+                            checked={wavDoMix}
+                            onChange={(e) => setWavDoMix(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded"
+                          />
+                          <span>Mix (+6)</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-fuchsia-200">
+                          <input
+                            type="checkbox"
+                            checked={wavDoMaster}
+                            onChange={(e) => setWavDoMaster(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded"
+                          />
+                          <span>Master (+7)</span>
+                        </label>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={wavArrangementNote}
+                        onChange={(e) => setWavArrangementNote(e.target.value)}
+                        placeholder="Ghi chú phối khí / beat / vocal layer (tùy chọn)..."
+                        className="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
+                      />
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10.5px] text-slate-300">
+                          <span>Lời bài hát đầy đủ (Full Lyrics — lưu gắn liền file .wav)</span>
+                          <span className="text-[10px] text-sky-300">
+                            {wavLyricFourBars.length > 0
+                              ? `Chia được ${wavLyricFourBars.length} đoạn × 4 bar`
+                              : 'Mỗi 4 dòng = 1 đoạn 4 bar'}
+                          </span>
+                        </div>
+                        <textarea
+                          rows={4}
+                          value={wavLyrics}
+                          onChange={(e) => setWavLyrics(e.target.value)}
+                          placeholder="Dán toàn bộ lyric vào đây (mỗi câu 1 dòng để NPC nghe và phản hồi theo từng 4 bar)..."
+                          className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-100 placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={wavBridgeToStory}
+                            onChange={(e) => setWavBridgeToStory(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded"
+                          />
+                          <span>Đưa vào truyện thành 1 lượt thu âm / mix / master / phối khí</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleCreateStudioWav}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-500/28 px-3 text-[11px] font-extrabold text-emerald-100 ring-1 ring-inset ring-emerald-400/45 hover:bg-emerald-500/38"
+                        >
+                          <FileAudio className="h-3.5 w-3.5" />
+                          <span>Hoàn tất &amp; Xuất file .wav</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* EQUIPPED SLOTS INSIDE STUDIO */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-semibold text-indigo-200">
+                      <span>Thiết bị đang trang bị trong Phòng thu ({studioMetrics.equippedItems.length})</span>
+                      <span className="text-[10px] text-slate-400">Hỗ trợ nhiều micro &amp; dàn gear cùng lúc</span>
+                    </div>
+                    {studioMetrics.equippedItems.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-white/15 bg-black/20 p-2.5 text-center text-[11px] text-slate-400">
+                        Phòng thu chưa lắp thiết bị nào. Bấm “Lắp vào Phòng thu” ở danh sách đồ đã mua bên dưới hoặc mua thêm từ Cửa hàng Studio.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {studioMetrics.equippedItems.map((eq) => (
+                          <div
+                            key={eq.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.07] px-2.5 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-indigo-500/30 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-100">
+                                  {STUDIO_SLOT_LABELS[eq.resolvedSlot]}
+                                </span>
+                                <span className="truncate text-[11.5px] font-bold text-white">
+                                  {eq.name}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-emerald-200/90 tabular-nums">
+                                +{formatUsd(eq.estimatedValueUsd)} · Âm thanh +{eq.resolvedQuality} · Mix +{eq.resolvedMix} · Master +{eq.resolvedMaster} · Phối +{eq.resolvedArrangement}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleEquipStudioGear(eq)}
+                              className="shrink-0 rounded-lg bg-white/[0.08] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-rose-500/25 hover:text-rose-100"
+                            >
+                              Tháo ra
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* UNEQUIPPED OWNED GEAR READY TO INSTALL */}
+                  {studioMetrics.unequippedItems.length > 0 && (
+                    <div className="space-y-1.5 border-t border-white/[0.07] pt-2">
+                      <div className="text-[10.5px] font-semibold text-amber-200">
+                        Đồ đã mua chưa lắp vào Phòng thu ({studioMetrics.unequippedItems.length})
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {studioMetrics.unequippedItems.map((eq) => (
+                          <div
+                            key={eq.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/20 bg-amber-500/[0.06] px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[11px] font-bold text-slate-100">
+                                {eq.name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 tabular-nums">
+                                {STUDIO_SLOT_LABELS[eq.resolvedSlot]} · {formatUsd(eq.estimatedValueUsd)} · +{eq.resolvedQuality} điểm âm thanh
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleEquipStudioGear(eq)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500/25 px-2.5 py-1 text-[10.5px] font-bold text-emerald-100 ring-1 ring-inset ring-emerald-400/40 hover:bg-emerald-500/35"
+                            >
+                              <Wrench className="h-3 w-3" />
+                              <span>Lắp vào Phòng thu</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STUDIO .WAV FILES ARCHIVE */}
+                  <div className="space-y-1.5 border-t border-white/[0.08] pt-2">
+                    <div className="flex items-center justify-between text-[10.5px] font-semibold text-sky-200">
+                      <span className="inline-flex items-center gap-1">
+                        <FileAudio className="h-3.5 w-3.5 text-sky-300" />
+                        Kho file .wav Phòng thu ({studioWavFiles.length})
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        Chọn trực tiếp tại Distro để phát hành
+                      </span>
+                    </div>
+
+                    {studioWavFiles.length === 0 ? (
+                      <div className="rounded-xl bg-black/25 px-3 py-2.5 text-center text-[10.5px] text-slate-400">
+                        Chưa có file .wav nào. Bấm nút <strong className="text-rose-300">Thu âm</strong> ở trên để thu bài, dán lyric và xuất file .wav.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {studioWavFiles.map((wav) => {
+                          const isExp = expandedWavId === wav.id;
+                          const blocks = sliceLyricsIntoFourBarBlocks(wav.lyrics || '');
+                          return (
+                            <div
+                              key={wav.id}
+                              className="space-y-1.5 rounded-xl border border-sky-400/22 bg-[#0b1324]/95 p-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-[11.5px] font-extrabold text-white">
+                                      {wav.fileName}
+                                    </span>
+                                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 tabular-nums">
+                                      {wav.audioQualityScore}/100
+                                    </span>
+                                    {wav.releasedToDistro && (
+                                      <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-100">
+                                        Đã lên Distro
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 text-[10px] text-slate-400">
+                                    “{wav.title}” · {wav.genre} · {wav.durationLabel}
+                                    {wav.storyTimeLabel ? ` · ${wav.storyTimeLabel}` : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedWavId(isExp ? null : wav.id)}
+                                  className="rounded-lg bg-white/[0.06] px-2 py-1 text-[10px] text-slate-300 hover:bg-white/[0.12]"
+                                >
+                                  {isExp ? 'Ẩn lyric' : `Xem lyric (${blocks.length}×4bar)`}
+                                </button>
+                              </div>
+
+                              {/* Interactive Mix / Master / Phối khí stage toggles */}
+                              <div className="flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleWavStage(wav, 'arrange')}
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                    wav.arrangementStatus === 'arranged'
+                                      ? 'bg-amber-500/22 text-amber-100 ring-1 ring-inset ring-amber-400/40'
+                                      : 'bg-white/[0.05] text-slate-400'
+                                  }`}
+                                >
+                                  {wav.arrangementStatus === 'arranged' && <Check className="h-2.5 w-2.5" />}
+                                  <span>{wav.arrangementStatus === 'arranged' ? 'Đã phối khí' : 'Chưa phối khí'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleWavStage(wav, 'mix')}
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                    wav.mixStatus === 'mixed'
+                                      ? 'bg-indigo-500/22 text-indigo-100 ring-1 ring-inset ring-indigo-400/40'
+                                      : 'bg-white/[0.05] text-slate-400'
+                                  }`}
+                                >
+                                  {wav.mixStatus === 'mixed' && <Check className="h-2.5 w-2.5" />}
+                                  <span>{wav.mixStatus === 'mixed' ? 'Đã Mix' : 'Chưa Mix'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleWavStage(wav, 'master')}
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                    wav.masterStatus === 'mastered'
+                                      ? 'bg-fuchsia-500/22 text-fuchsia-100 ring-1 ring-inset ring-fuchsia-400/40'
+                                      : 'bg-white/[0.05] text-slate-400'
+                                  }`}
+                                >
+                                  {wav.masterStatus === 'mastered' && <Check className="h-2.5 w-2.5" />}
+                                  <span>{wav.masterStatus === 'mastered' ? 'Đã Master' : 'Chưa Master'}</span>
+                                </button>
+                              </div>
+
+                              {isExp && (
+                                <div className="space-y-1.5 rounded-lg bg-black/35 p-2 text-[10.5px] text-slate-200">
+                                  {blocks.length > 0 ? (
+                                    blocks.map((b, idx) => (
+                                      <div key={`${wav.id}_b_${idx}`} className="rounded bg-white/[0.04] px-2 py-1.5">
+                                        <div className="text-[9.5px] font-bold text-sky-300">
+                                          Đoạn 4 bar #{idx + 1} (Bar {idx * 4 + 1}–{idx * 4 + b.lines.length})
+                                        </div>
+                                        <div className="mt-0.5 whitespace-pre-line text-[10.5px] leading-snug text-slate-200">
+                                          {b.lines.join('\n')}
+                                        </div>
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="text-slate-400">Chưa nhập lyric cho bản thu này.</div>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {onOpenDistributorWithWav && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenDistributorWithWav(wav.id)}
+                                      className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-sky-500/25 px-2.5 text-[10.5px] font-bold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/35"
+                                    >
+                                      <Upload className="h-3 w-3" />
+                                      <span>Gửi sang Distro</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const fourBarText = blocks
+                                        .slice(0, 4)
+                                        .map((b, idx) => `[4 bar #${idx + 1}]: ${b.lines.join(' / ')}`)
+                                        .join('\n');
+                                      onBridgeToStory(
+                                        `[Phòng thu Studio — Nghe lại file ${wav.fileName}]\n${mc.name} mở file ${wav.fileName} ("${wav.title}" · ${wav.genre} · Chất lượng ${wav.audioQualityScore}/100 · Mix: ${wav.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${wav.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'}) để nghe kiểm tra hoặc cho NPC trong phòng nghe thử.\n${fourBarText ? `Lyric chia từng 4 bar (nếu NPC nghe nhạc, hãy phản hồi tuần tự từng đoạn 4 bar):\n${fourBarText}` : ''}`,
+                                      );
+                                    }}
+                                    className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-white/[0.06] px-2 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.12]"
+                                  >
+                                    <ArrowUpRight className="h-3 w-3 text-sky-300" />
+                                    <span>Đưa vào truyện</span>
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateEconomy((prev) =>
+                                      deleteShowbizStudioWavFile(prev, wav.id),
+                                    )
+                                  }
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                                  title="Xóa file .wav"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {showStudioMarket && (
                 <div className="space-y-1.5 rounded-2xl border border-sky-400/25 bg-[#0e172a]/95 p-2.5">
@@ -1538,28 +2205,44 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                       Số dư: {formatUsd(activeBalance)}
                     </span>
                   </div>
-                  {SHOWBIZ_STUDIO_EQUIPMENT_MARKET.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-black/25 p-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[11.5px] font-bold text-slate-100">
-                          {item.name}
-                        </div>
-                        <div className="truncate text-[10px] text-slate-400">
-                          {item.category.toUpperCase()} · {item.note}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleBuyMarketStudio(item)}
-                        className="shrink-0 rounded-lg bg-sky-500/25 px-2.5 py-1.5 text-[10.5px] font-bold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/35 tabular-nums"
+                  {SHOWBIZ_STUDIO_EQUIPMENT_MARKET.map((item) => {
+                    const canAfford = activeBalance >= item.marketPriceUsd;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-black/25 p-2"
                       >
-                        Mua {formatUsd(item.marketPriceUsd, { compact: true })}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold text-sky-200">
+                              {STUDIO_SLOT_LABELS[item.slotType]}
+                            </span>
+                            <span className="truncate text-[11.5px] font-bold text-slate-100">
+                              {item.name}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-emerald-300/90">
+                            Âm thanh +{item.audioQualityBonus} · Mix +{item.mixBonus} · Master +{item.masterBonus} · Phối +{item.arrangementBonus}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {item.note}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => handleBuyMarketStudio(item)}
+                          className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold ring-1 ring-inset tabular-nums ${
+                            canAfford
+                              ? 'bg-sky-500/25 text-sky-100 ring-sky-400/40 hover:bg-sky-500/35'
+                              : 'cursor-not-allowed bg-white/[0.04] text-slate-500 ring-white/[0.08]'
+                          }`}
+                        >
+                          Mua -{formatUsd(item.marketPriceUsd, { compact: true })}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1596,7 +2279,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                     className="rounded-lg border border-white/10 bg-[#0b1322] px-2 py-1.5 text-[11px] text-slate-100 focus:border-sky-400/50 focus:outline-none"
                   >
                     <option value="studio">Studio</option>
-                    <option value="equipment">Thiết bị</option>
+                    <option value="equipment">Thiết bị / Micro</option>
                     <option value="catalog">Catalog nhạc</option>
                     <option value="instrument">Nhạc cụ</option>
                     <option value="rights">Bản quyền</option>
@@ -1626,76 +2309,104 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                   Chưa có thiết bị / phòng thu / catalog nào được khai báo.
                 </div>
               ) : (
-                ownedEquipment.map((eq) => (
-                  <div
-                    key={eq.id}
-                    className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-[#101829]/95 p-2.5"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <AssetThumbSlot
-                        kind="equipment"
-                        title={eq.name}
-                        imageData={eq.imageData}
-                        onPickImage={() => handleTriggerAssetPhoto('equipment', eq.id)}
-                        onRemoveImage={() => handleRemoveAssetPhoto('equipment', eq.id)}
-                        onZoom={onOpenLightbox}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[12px] font-bold text-slate-100">
-                              {eq.name}
+                ownedEquipment.map((eq) => {
+                  const meta = inferStudioGearMetadata(eq);
+                  return (
+                    <div
+                      key={eq.id}
+                      className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-[#101829]/95 p-2.5"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AssetThumbSlot
+                          kind="equipment"
+                          title={eq.name}
+                          imageData={eq.imageData}
+                          onPickImage={() => handleTriggerAssetPhoto('equipment', eq.id)}
+                          onRemoveImage={() => handleRemoveAssetPhoto('equipment', eq.id)}
+                          onZoom={onOpenLightbox}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="truncate text-[12px] font-bold text-slate-100">
+                                  {eq.name}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                    meta.isEquipped
+                                      ? 'bg-emerald-500/22 text-emerald-200'
+                                      : 'bg-amber-500/18 text-amber-200'
+                                  }`}
+                                >
+                                  {meta.isEquipped ? 'Đang lắp trong Studio' : 'Trong kho'}
+                                </span>
+                              </div>
+                              <div className="text-[10.5px] text-slate-400">
+                                {STUDIO_SLOT_LABELS[meta.slotType]} · Âm thanh +{meta.audioQualityBonus}
+                                {eq.note ? ` · ${eq.note}` : ''}
+                              </div>
                             </div>
-                            <div className="text-[10.5px] text-slate-400">
-                              {eq.category.toUpperCase()}
-                              {eq.note ? ` · ${eq.note}` : ''}
+                            <div className="shrink-0 text-right text-[12px] font-bold text-sky-300 tabular-nums">
+                              {formatUsd(eq.estimatedValueUsd)}
                             </div>
-                          </div>
-                          <div className="shrink-0 text-right text-[12px] font-bold text-sky-300 tabular-nums">
-                            {formatUsd(eq.estimatedValueUsd)}
                           </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onBridgeToStory(
-                            `[Cập nhật từ Showbiz Phone — Studio & Thiết bị]\n${mc.name} làm việc với "${eq.name}" (${eq.category.toUpperCase()}, trị giá ${formatUsd(eq.estimatedValueUsd)}) trong phòng thu/kho thiết bị riêng. Hãy đưa chi tiết này vào mạch truyện hiện tại một cách tự nhiên.`,
-                          )
-                        }
-                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.05] px-2 text-[10.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.1]"
-                      >
-                        <ArrowUpRight className="h-3 w-3 text-sky-300" />
-                        <span>Đưa vào truyện</span>
-                      </button>
-                      <div className="flex items-center gap-1.5">
-                        {eq.estimatedValueUsd > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleSellEquipment(eq)}
-                            className="inline-flex min-h-[30px] items-center rounded-lg bg-emerald-500/15 px-2.5 text-[10.5px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/25"
+                            onClick={() => handleToggleEquipStudioGear(eq)}
+                            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[10.5px] font-semibold ring-1 ring-inset ${
+                              meta.isEquipped
+                                ? 'bg-indigo-500/20 text-indigo-100 ring-indigo-400/35 hover:bg-indigo-500/30'
+                                : 'bg-emerald-500/22 text-emerald-100 ring-emerald-400/40 hover:bg-emerald-500/32'
+                            }`}
                           >
-                            Thanh lý
+                            <Wrench className="h-3 w-3" />
+                            <span>{meta.isEquipped ? 'Tháo khỏi Studio' : 'Lắp vào Studio'}</span>
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateEconomy((prev) =>
-                              removePersonalEquipmentItem(prev, eq.id),
-                            )
-                          }
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
-                          title="Xóa khỏi danh sách"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onBridgeToStory(
+                                `[Cập nhật từ Showbiz Phone — Studio & Thiết bị]\n${mc.name} làm việc với "${eq.name}" (${STUDIO_SLOT_LABELS[meta.slotType]}, trị giá ${formatUsd(eq.estimatedValueUsd)}) trong phòng thu riêng. Hãy đưa chi tiết này vào mạch truyện hiện tại một cách tự nhiên.`,
+                              )
+                            }
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.05] px-2 text-[10.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.1]"
+                          >
+                            <ArrowUpRight className="h-3 w-3 text-sky-300" />
+                            <span>Đưa vào truyện</span>
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {eq.estimatedValueUsd > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleSellEquipment(eq)}
+                              className="inline-flex min-h-[30px] items-center rounded-lg bg-emerald-500/15 px-2.5 text-[10.5px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/25"
+                            >
+                              Thanh lý
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateEconomy((prev) =>
+                                removePersonalEquipmentItem(prev, eq.id),
+                              )
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                            title="Xóa khỏi danh sách"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
