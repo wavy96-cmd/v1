@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpenCheck,
@@ -30,6 +30,7 @@ import {
   refreshShowbizNewsWithAi,
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
+import { formatInGameRelativeTime } from '../utils/storyClock';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 
@@ -74,19 +75,27 @@ const NewsThumbnail: React.FC<{
   });
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedUrl]);
+
   const containerClass =
     variant === 'hero'
-      ? 'relative h-44 w-full overflow-hidden rounded-2xl ring-1 ring-white/12 sm:h-52'
-      : 'relative h-[78px] w-[104px] shrink-0 overflow-hidden rounded-xl ring-1 ring-white/12 sm:h-[84px] sm:w-[116px]';
+      ? 'relative aspect-[16/10] max-h-56 w-full overflow-hidden rounded-2xl bg-slate-900 ring-1 ring-white/12'
+      : 'relative aspect-[4/3] w-[104px] shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/12 sm:w-[116px]';
 
   return (
     <div
       className={containerClass}
-      style={{
-        background:
-          article.accentGradient ||
-          'linear-gradient(135deg, #881337 0%, #be123c 45%, #111827 100%)',
-      }}
+      style={
+        !resolvedUrl || failed
+          ? {
+              background:
+                article.accentGradient ||
+                'linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #090f1b 100%)',
+            }
+          : undefined
+      }
     >
       {resolvedUrl && !failed ? (
         <>
@@ -97,16 +106,16 @@ const NewsThumbnail: React.FC<{
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
-            className="h-full w-full object-cover"
+            className="h-full w-full object-cover object-[50%_18%]"
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
         </>
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center p-2 text-center text-white/90">
+        <div className="flex h-full w-full flex-col items-center justify-center p-2 text-center text-slate-200">
           <Newspaper
-            className={variant === 'hero' ? 'h-8 w-8 opacity-90' : 'h-5 w-5 opacity-90'}
+            className={variant === 'hero' ? 'h-8 w-8 opacity-85' : 'h-5 w-5 opacity-85'}
           />
-          <span className="mt-1 line-clamp-1 text-[10px] font-semibold tracking-wide text-white/85">
+          <span className="mt-1 line-clamp-1 text-[10px] font-semibold tracking-wide text-slate-300">
             {article.sourceOutlet}
           </span>
         </div>
@@ -422,7 +431,16 @@ export const ShowbizNewsApp: React.FC<ShowbizNewsAppProps> = React.memo(
                 <span aria-hidden="true">·</span>
                 <span>{NEWS_CATEGORY_LABELS[selectedArticle.category]}</span>
                 <span aria-hidden="true">·</span>
-                <span>{selectedArticle.publishedLabel}</span>
+                <span>
+                  {formatInGameRelativeTime({
+                    itemClockMinutes: selectedArticle.storyClockMinutes,
+                    itemDateLabel: selectedArticle.storyDateLabel,
+                    itemDayKey: selectedArticle.storyDayKey,
+                    currentClock: state.memory?.storyClock,
+                    fallbackRealTs: selectedArticle.createdAt,
+                    fallbackLabel: selectedArticle.publishedLabel,
+                  })}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1 tabular-nums">
                   <Clock className="h-3 w-3" />
@@ -600,7 +618,16 @@ export const ShowbizNewsApp: React.FC<ShowbizNewsAppProps> = React.memo(
                       <span aria-hidden="true">·</span>
                       <span>{NEWS_CATEGORY_LABELS[article.category]}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">{article.publishedLabel}</span>
+                      <span className="truncate">
+                        {formatInGameRelativeTime({
+                          itemClockMinutes: article.storyClockMinutes,
+                          itemDateLabel: article.storyDateLabel,
+                          itemDayKey: article.storyDayKey,
+                          currentClock: state.memory?.storyClock,
+                          fallbackRealTs: article.createdAt,
+                          fallbackLabel: article.publishedLabel,
+                        })}
+                      </span>
                     </div>
 
                     <h4 className="line-clamp-2 text-[13px] font-bold leading-snug text-slate-50">

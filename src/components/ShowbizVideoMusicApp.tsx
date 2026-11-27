@@ -169,12 +169,16 @@ const MusicCoverAvatar: React.FC<{
   });
   const [imgFailed, setImgFailed] = useState(false);
 
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedUrl]);
+
   const sizeClass =
     size === 'sm'
-      ? 'h-11 w-11 rounded-xl'
+      ? 'aspect-square h-11 w-11 rounded-xl'
       : size === 'lg'
-        ? 'h-16 w-16 rounded-2xl'
-        : 'h-13 w-13 rounded-xl';
+        ? 'aspect-square h-16 w-16 rounded-2xl'
+        : 'aspect-square h-13 w-13 rounded-xl';
 
   if (resolvedUrl && !imgFailed) {
     return (
@@ -188,7 +192,7 @@ const MusicCoverAvatar: React.FC<{
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover object-[50%_18%]"
         />
       </div>
     );
@@ -196,7 +200,7 @@ const MusicCoverAvatar: React.FC<{
 
   return (
     <div
-      className={`${sizeClass} flex shrink-0 items-center justify-center bg-gradient-to-br from-rose-600/80 via-fuchsia-700/75 to-slate-900 text-white ring-1 ring-white/15`}
+      className={`${sizeClass} flex shrink-0 items-center justify-center bg-gradient-to-br from-slate-800 via-slate-900 to-rose-950 text-rose-300 ring-1 ring-white/12`}
       aria-label={`Bìa nhạc mặc định ${title}`}
     >
       <Disc3 className={size === 'lg' ? 'h-7 w-7' : 'h-5 w-5'} />
@@ -215,14 +219,22 @@ const TrendingThumb: React.FC<{
   });
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedUrl]);
+
   return (
     <div
-      className="relative h-[74px] w-[118px] shrink-0 overflow-hidden rounded-xl ring-1 ring-white/12 sm:h-[82px] sm:w-[134px]"
-      style={{
-        background:
-          item.accentGradient ||
-          'linear-gradient(135deg, #991b1b 0%, #be123c 50%, #111827 100%)',
-      }}
+      className="relative aspect-[16/10] w-[118px] shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/12 sm:w-[134px]"
+      style={
+        !resolvedUrl || failed
+          ? {
+              background:
+                item.accentGradient ||
+                'linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #090f1b 100%)',
+            }
+          : undefined
+      }
     >
       {resolvedUrl && !failed ? (
         <>
@@ -233,7 +245,7 @@ const TrendingThumb: React.FC<{
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
-            className="h-full w-full object-cover"
+            className="h-full w-full object-cover object-[50%_18%]"
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent" />
         </>

@@ -54,7 +54,7 @@ import {
   resolveShowbizRegion,
   type SubMilestoneStatus,
 } from './showbizRegionEngine';
-import { formatStoryClock } from './storyClock';
+import { formatStoryClock, getStoryClockStamp } from './storyClock';
 
 const SHOWBIZ_BOUNDARY_RULE =
   'RANH GIỚI THỂ LOẠI BẮT BUỘC: Chỉ viết theo bối cảnh đời thường, hiện đại, giải trí, âm nhạc, idol, showbiz, truyền thông. TUYỆT ĐỐI KHÔNG trộn yếu tố tu tiên, kiếm hiệp, cảnh giới, linh khí, tông môn hay hệ thống tu luyện.';
@@ -218,6 +218,40 @@ export async function compressMusicCoverAvatar(
   };
 }
 
+/**
+ * Generates BOTH a crisp square cover (`coverAvatarData`, <= 220px) AND an ultra-lightweight
+ * thumbnail (`coverThumbData`, <= 96px, ~4–10 KB) so mobile lists/charts render instantly
+ * and cover art thumbnails survive localStorage reload without bloating storage.
+ */
+export async function compressMusicCoverBundle(
+  source: File | string,
+): Promise<{
+  ok: boolean;
+  coverAvatarData?: string;
+  coverThumbData?: string;
+  approxKb?: number;
+  error?: string;
+}> {
+  const mainRes = await compressMusicCoverAvatar(source, {
+    maxEdge: 220,
+    quality: 0.78,
+  });
+  if (!mainRes.ok || !mainRes.imageData) {
+    return { ok: false, error: mainRes.error };
+  }
+  const thumbRes = await compressMusicCoverAvatar(mainRes.imageData, {
+    maxEdge: 96,
+    quality: 0.68,
+  });
+  return {
+    ok: true,
+    coverAvatarData: mainRes.imageData,
+    coverThumbData:
+      thumbRes.ok && thumbRes.imageData ? thumbRes.imageData : mainRes.imageData,
+    approxKb: mainRes.approxKb,
+  };
+}
+
 async function renderImageWithConfiguredProvider(
   state: ArkState,
   prompt: string,
@@ -326,7 +360,7 @@ export async function composeAndGenerateMusicCoverWithAi(
   const cleanGenre = draft.genre.trim() || 'Modern Pop / R&B';
   const cleanDesc = draft.description.trim();
 
-  let coverPrompt = `Modern minimalist editorial music album cover artwork for "${cleanTitle}" (${cleanGenre}), moody studio lighting, sleek contemporary fashion photography aesthetic, rich tonal contrast, square 1:1 composition, no watermark, no messy text, ultra clean commercial release cover`;
+  let coverPrompt = `Modern editorial music album cover artwork for "${cleanTitle}" (${cleanGenre}), medium close-up head-and-shoulders portrait composition, clear face and expressive eyes centered in upper third with subtle headroom above the head, moody studio lighting, sleek contemporary fashion photography aesthetic, rich tonal contrast, square 1:1 composition, never cropped at forehead or chin, no watermark, no messy text, ultra clean commercial release cover`;
 
   if (runtime.isReady) {
     try {
@@ -334,13 +368,13 @@ export async function composeAndGenerateMusicCoverWithAi(
       const aiRes = await callAiJsonOrTextDetailed(
         effectiveState,
         [
-          `Hãy viết 1 prompt tiếng Anh ngắn gọn (35–65 từ) để tạo ảnh bìa album/single âm nhạc hiện đại cho bản phát hành sau:`,
+          `Hãy viết 1 prompt tiếng Anh ngắn gọn (40–70 từ) để tạo ảnh bìa album/single âm nhạc hiện đại cho bản phát hành sau:`,
           `- Tên bài: ${cleanTitle}`,
           `- Loại: ${draft.releaseType.toUpperCase()}`,
           `- Thể loại: ${cleanGenre}`,
           `- Nghệ sĩ: ${draft.artistName}`,
           cleanDesc ? `- Concept / Mô tả / Lời: ${cleanDesc.slice(0, 320)}` : '',
-          `Yêu cầu: Phong cách bìa nhạc thương mại hiện đại (editorial photography / vinyl album cover), không chứa chữ lộn xộn, không watermark, tỷ lệ 1:1, hoàn toàn hiện đại (không cổ trang/tu tiên). Chỉ trả về đúng 1 đoạn prompt tiếng Anh.`,
+          `Yêu cầu BẮT BUỘC về bố cục ảnh: Nếu có hình người/nghệ sĩ, luôn dùng khung chân dung cận mặt hoặc trung cảnh từ ngực trở lên (medium close-up / head-and-shoulders / bust shot), lấy rõ khuôn mặt, đôi mắt và biểu cảm tự nhiên, chừa khoảng trống nhẹ phía trên đỉnh đầu (subtle headroom) để hiển thị làm thumbnail/avatar vuông không bao giờ bị cắt mất trán hay mắt. Phong cách bìa nhạc thương mại hiện đại, không chữ lộn xộn, không watermark, tỷ lệ 1:1, hoàn toàn hiện đại (không cổ trang/tu tiên). Chỉ trả về đúng 1 đoạn prompt tiếng Anh.`,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -2334,8 +2368,11 @@ export async function generateMusicFanReactionsWithAi(
       .join('\n');
     const [minV, maxV] = isInitialUpload ? fame.initialViewsRange : fame.refreshViewsRange;
 
-    const fullLyricsBlock = (release.lyrics || '').trim().slice(0, 1600);
-    const activeFourBarBlock = lyricAnalysis.focusLines.join('\n');
+    const fullLyricsBlock = (release.lyrics || '').trim().slice(0, 12000);
+    const coverMetaDesc = (release.coverDescription || release.coverPrompt || '').trim();
+    const featTag = release.featuringArtist
+      ? ` (ft. ${release.featuringArtist}${release.featuringRole ? ` · ${release.featuringRole}` : ''})`
+      : '';
     const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
     const epTracklistBlock =
       epTracks.length > 0
@@ -2345,12 +2382,10 @@ export async function generateMusicFanReactionsWithAi(
               const num = String(tr.trackNumber).padStart(2, '0');
               const feat = tr.featuredArtist ? ` (feat. ${tr.featuredArtist})` : '';
               const trConcept = (tr.description || '').trim();
-              const trFocus = (tr.lyricBarFocusText || '').trim();
-              const trLyricsSnippet = (tr.lyrics || '').trim().slice(0, 360);
+              const trLyricsSnippet = (tr.lyrics || '').trim().slice(0, 1200);
               return [
-                `  Track #${num}: "${tr.title}"${feat}${trConcept ? ` — Concept: ${trConcept.slice(0, 140)}` : ''}`,
-                trFocus ? `    4-Bar Focus: ${trFocus.replace(/\r?\n/g, ' / ').slice(0, 220)}` : '',
-                trLyricsSnippet ? `    Lyrics: ${trLyricsSnippet.replace(/\r?\n/g, ' / ')}` : '',
+                `  Track #${num}: "${tr.title}"${feat}${trConcept ? ` — Concept: ${trConcept.slice(0, 160)}` : ''}`,
+                trLyricsSnippet ? `    Full Lyrics:\n${trLyricsSnippet}` : '',
               ]
                 .filter(Boolean)
                 .join('\n');
@@ -2359,33 +2394,38 @@ export async function generateMusicFanReactionsWithAi(
         : '';
 
     const prompt = [
-      `Nghệ sĩ ${release.artistName} (${release.artistHandle}) tại thị trường "${regionMeta.label}" vừa ${isInitialUpload ? 'PHÁT HÀNH MỚI' : 'CẬP NHẬT TƯƠNG TÁC THỜI GIAN THỰC CHO'} sản phẩm âm nhạc sau:`,
-      `- Tên sản phẩm: "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''})`,
+      `Nghệ sĩ ${release.artistName}${featTag} (${release.artistHandle}) tại thị trường "${regionMeta.label}" vừa ${isInitialUpload ? 'PHÁT HÀNH MỚI' : 'CẬP NHẬT TƯƠNG TÁC THỜI GIAN THỰC CHO'} sản phẩm âm nhạc sau:`,
+      `- Tên sản phẩm: "${release.title}"${featTag} (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''})`,
       `- Thể loại / Phong cách: ${release.genre}`,
       `- Concept / Mô tả chung: ${release.description || '(không ghi thêm)'}`,
+      coverMetaDesc
+        ? `- ẢNH BÌA CHÍNH THỨC (PHẢI BÁM ĐÚNG, KHÔNG ĐƯỢC BỊA ẢNH BÌA KHÁC): ${coverMetaDesc}`
+        : '',
+      release.billboardCurrentRank
+        ? `- Thứ hạng BXH hiện tại: #${release.billboardCurrentRank} Billboard Hot 100${release.spotifyStreams ? ` · ${formatCompactMediaCount(release.spotifyStreams)} lượt stream Spotify` : ''}`
+        : release.spotifyStreams
+          ? `- Lượt stream Spotify: ${formatCompactMediaCount(release.spotifyStreams)}`
+          : '',
       epTracklistBlock
         ? `- TRACKLIST CHI TIẾT CỦA EP / MINI ALBUM (${epTracks.length} ca khúc):\n${epTracklistBlock}`
         : '',
-      !epTracklistBlock && activeFourBarBlock
-        ? `- ĐOẠN 4 BAR NGHE THỬ ĐANG ĐƯỢC NGƯỜI NGHE CHÚ Ý (${lyricAnalysis.focusPresetLabel}):\n${activeFourBarBlock}`
-        : '',
       !epTracklistBlock && fullLyricsBlock
-        ? `- FULL LYRICS / LỜI BÀI HÁT CHÍNH THỨC:\n${fullLyricsBlock}`
+        ? `- TOÀN BỘ LỜI BÀI HÁT CHÍNH THỨC (FULL LYRICS — NGHE TRỌN BÀI, KHÔNG CẮT 4 BAR):\n${fullLyricsBlock}`
         : '',
       `- Fame thực tế của chủ kênh: ${fame.tierLabel} (${formatCompactMediaCount(fame.youtubeSubscribers)} sub YouTube · ${formatCompactMediaCount(fame.instaFollowers)} follow Insta)`,
       `- Chỉ số bài hiện tại: ${release.viewsCount} lượt xem · ${release.likesCount} tim · ${release.sharesCount} chia sẻ`,
       `- Khoảng tăng lượt xem hợp lý cho đợt này: khoảng ${minV.toLocaleString('en-US')} đến ${maxV.toLocaleString('en-US')} lượt xem (TUYỆT ĐỐI KHÔNG bơm view/tim ảo vượt xa tầm fame hiện tại; nếu chủ kênh còn mới thì đặt "trendingRank": null).`,
       existingPreview ? `Bình luận trước đó (không lặp lại nguyên văn):\n${existingPreview}` : '',
       ``,
-      `YÊU CẦU BẮT BUỘC VỀ BÌNH LUẬN BÁM SÁT LỜI BÀI HÁT & KHU VỰC:`,
+      `YÊU CẦU BẮT BUỘC VỀ BÌNH LUẬN ĐA SẮC THÁI SAU KHI NGHE TRỌN BÀI:`,
       epTracks.length > 0
-        ? `- Đây là EP / Mini Album gồm ${epTracks.length} ca khúc. ÍT NHẤT 4 bình luận PHẢI gọi đúng tên/số thứ tự các track khác nhau trong Tracklist ở trên và trích dẫn chính xác câu lyric / đoạn 4 bar của từng track đó — TUYỆT ĐỐI không khen chung chung.`
-        : `- Nếu có Full Lyrics hoặc Đoạn 4 Bar ở trên, ÍT NHẤT 3–4 bình luận PHẢI trích dẫn nguyên văn 1 câu lyric hoặc nhận xét trực tiếp vào hình ảnh, cách gieo vần, flow, nhịp, cảm xúc của đúng đoạn 4 bar (${lyricAnalysis.focusPresetLabel}) và lời bài hát — TUYỆT ĐỐI không khen chung chung vô thưởng vô phạt.`,
+        ? `- Đây là EP / Mini Album gồm ${epTracks.length} ca khúc. ÍT NHẤT 4 bình luận PHẢI gọi đúng tên/số thứ tự các track khác nhau trong Tracklist ở trên và trích dẫn tự nhiên câu lyric đắt giá, giai điệu, phối khí hoặc phần ft. của từng track — TUYỆT ĐỐI không khen chung chung.`
+        : `- Khán giả đã nghe TRỌN VẸN toàn bộ bài hát (từ Verse, Pre-chorus, Chorus đến Bridge/Outro). KHÔNG ép định dạng "4 bar nghe thử". ÍT NHẤT 3–4 bình luận PHẢI trích dẫn tự nhiên những câu lyric đắt giá ở nhiều đoạn khác nhau, nhận xét về vibe, giai điệu, sản xuất âm nhạc${release.featuringArtist ? `, sự hòa quyện với ${release.featuringArtist}` : ''} hoặc concept ảnh bìa thật.`,
       `- Tên người bình luận & sắc thái cộng đồng phải khớp khu vực "${regionMeta.shortLabel}" (viết nội dung bình luận bằng tiếng Việt tự nhiên, giữ nguyên câu lyric tiếng Anh nếu lời là tiếng Anh).`,
-      `- Tạo 5–6 bình luận chân thực đúng tầm fame của kênh (kết hợp fan/người nghe mới, người qua đường, producer/giới chuyên môn góp ý kỹ thuật, ý kiến trái chiều có cơ sở và 1 NPC quen biết nếu phù hợp).`,
+      `- Tạo 5–6 bình luận đa sắc thái chân thực đúng tầm fame của kênh (kết hợp fan trung thành, người nghe mới qua đường, producer/nhà phê bình phân tích kỹ thuật mix-master/giai điệu, ý kiến tranh luận/trái chiều có cơ sở và 1 NPC đồng nghiệp nếu phù hợp).`,
       `- TUYỆT ĐỐI KHÔNG dùng tên rác (ngày thứ, nhân vật anime, sân vận động, công cụ kỹ thuật).`,
       `Chỉ trả về JSON thuần theo đúng cấu trúc:`,
-      `{"deltaViews":${Math.round((minV + maxV) / 2)},"deltaLikes":${Math.round(((minV + maxV) / 2) * fame.likeRate)},"deltaShares":${Math.round(((minV + maxV) / 2) * fame.shareRate)},"trendingRank":${fame.canEnterTopTrending ? Math.max(fame.maxMainTrendingRank, 5) : 'null'},"fanBuzzSummary":"Tóm tắt 1 câu ngắn phản ứng cộng đồng mạng bám sát bài hát","comments":[{"authorName":"...","authorHandle":"@...","tone":"stan|fan|netizen|hater|critic|npc","badgeLabel":"Người nghe|Fan cứng|CĐM|Góp ý|Producer|Đồng nghiệp","text":"Nội dung bình luận tự nhiên có nhắc đúng track/lời/đoạn 4 bar","likes":42}]}`,
+      `{"deltaViews":${Math.round((minV + maxV) / 2)},"deltaLikes":${Math.round(((minV + maxV) / 2) * fame.likeRate)},"deltaShares":${Math.round(((minV + maxV) / 2) * fame.shareRate)},"trendingRank":${fame.canEnterTopTrending ? Math.max(fame.maxMainTrendingRank, 5) : 'null'},"fanBuzzSummary":"Tóm tắt 1 câu ngắn phản ứng đa chiều của cộng đồng sau khi nghe trọn bài","comments":[{"authorName":"...","authorHandle":"@...","tone":"stan|fan|netizen|hater|critic|npc","badgeLabel":"Người nghe|Fan cứng|CĐM|Góp ý|Producer|Đồng nghiệp","text":"Nội dung bình luận tự nhiên có nhắc đúng câu lyric/giai điệu/vibe của bài","likes":42}]}`,
       ``,
       context,
     ]
@@ -2860,6 +2900,7 @@ function buildFallbackNewsArticles(
     ],
   };
 
+  const clockStamp = getStoryClockStamp(state.memory?.storyClock);
   const regionStories =
     worldHeadlinesByRegion[region] || worldHeadlinesByRegion.us_west_global;
   regionStories.forEach((st, idx) => {
@@ -2870,7 +2911,7 @@ function buildFallbackNewsArticles(
       category: st.category,
       sourceOutlet: st.outlet,
       authorByline: st.byline,
-      publishedLabel: clockLabel,
+      publishedLabel: clockStamp.dateLabel,
       readMinutes: 3 + (idx % 3),
       bodyParagraphs: st.body,
       relatedCharacters: st.chars,
@@ -2880,6 +2921,9 @@ function buildFallbackNewsArticles(
       viewsCount: st.views,
       isBreaking: Boolean(st.isBreaking),
       createdAt: now - idx * 1200,
+      storyClockMinutes: clockStamp.clockMinutes - idx * 15,
+      storyDateLabel: clockStamp.dateLabel,
+      storyDayKey: clockStamp.dayKey,
     });
   });
 
@@ -2905,6 +2949,9 @@ function buildFallbackNewsArticles(
       viewsCount: Math.max(42_000, dramaPost.likes * 5 + 14_000),
       isBreaking: false,
       createdAt: now - 3500,
+      storyClockMinutes: clockStamp.clockMinutes,
+      storyDateLabel: clockStamp.dateLabel,
+      storyDayKey: clockStamp.dayKey,
     });
   }
 
@@ -2917,7 +2964,7 @@ function buildFallbackNewsArticles(
       category: 'interview',
       sourceOutlet: outlets[1] || 'Rolling Stone',
       authorByline: 'Feature Interview',
-      publishedLabel: clockLabel,
+      publishedLabel: clockStamp.dateLabel,
       readMinutes: 4,
       bodyParagraphs: [
         `Trong cuộc phỏng vấn ngắn bên lề lịch trình lúc ${clockLabel}, ${topNpc.name}${topNpc.role ? ` (${topNpc.role})` : ''} cho biết bản thân đang dồn toàn lực cho các dự án chất lượng hơn là chạy theo ồn ào.`,
@@ -2929,6 +2976,9 @@ function buildFallbackNewsArticles(
       accentGradient: NEWS_GRADIENTS.interview,
       viewsCount: Math.max(28_000, Math.round((topNpc.followers || 200_000) * 0.08)),
       createdAt: now - 4500,
+      storyClockMinutes: clockStamp.clockMinutes - 30,
+      storyDateLabel: clockStamp.dateLabel,
+      storyDayKey: clockStamp.dayKey,
     });
   }
 
@@ -2943,7 +2993,7 @@ function buildFallbackNewsArticles(
       category: 'music',
       sourceOutlet: outlets[2] || 'Pitchfork',
       authorByline: 'New Music Radar',
-      publishedLabel: clockLabel,
+      publishedLabel: clockStamp.dateLabel,
       readMinutes: 3,
       bodyParagraphs: [
         `Sản phẩm "${latestRelease.title}" của ${latestRelease.artistName} (${latestRelease.artistHandle}) ghi nhận ${formatCompactMediaCount(latestRelease.viewsCount)} lượt xem và phản hồi tự nhiên từ cộng đồng yêu nhạc ${regionMeta.shortLabel}.`,
@@ -2960,6 +3010,9 @@ function buildFallbackNewsArticles(
       viewsCount: Math.max(18_000, Math.round(latestRelease.viewsCount * 0.35)),
       isBreaking: fame.tier === 'star' || fame.tier === 'superstar',
       createdAt: now - 5200,
+      storyClockMinutes: clockStamp.clockMinutes - 45,
+      storyDateLabel: clockStamp.dateLabel,
+      storyDayKey: clockStamp.dayKey,
     });
   }
 
@@ -3119,6 +3172,9 @@ export async function refreshShowbizNewsWithAi(
               : Math.round(115_000 / (idx + 1) + 12_000),
           isBreaking: Boolean(raw.isBreaking || idx === 0),
           createdAt: now - idx * 1000,
+          storyClockMinutes: getStoryClockStamp(state.memory?.storyClock).clockMinutes - idx * 12,
+          storyDateLabel: getStoryClockStamp(state.memory?.storyClock).dateLabel,
+          storyDayKey: getStoryClockStamp(state.memory?.storyClock).dayKey,
         };
       })
       .filter((x): x is ShowbizNewsArticle => Boolean(x))
@@ -3296,6 +3352,9 @@ export function buildSharedNewsPostWithReactions(
     comments,
     createdAt: now,
     isDrama: article.category === 'drama',
+    storyClockMinutes: getStoryClockStamp(state.memory?.storyClock).clockMinutes,
+    storyDateLabel: getStoryClockStamp(state.memory?.storyClock).dateLabel,
+    storyDayKey: getStoryClockStamp(state.memory?.storyClock).dayKey,
   };
 }
 
@@ -3452,9 +3511,14 @@ export async function generateNewsThumbnailWithAi(
   state: ArkState,
   article: ShowbizNewsArticle,
 ): Promise<{ ok: boolean; thumbnailData?: string; note: string }> {
-  const prompt =
+  const basePrompt =
     article.thumbnailPrompt ||
-    `Editorial entertainment press photography representing modern showbiz headline: ${article.headline}, cinematic press lighting, magazine cover quality, 4:3 horizontal framing, realistic modern setting, no text, no watermark`;
+    `Editorial entertainment press photography representing modern showbiz headline: ${article.headline}, medium close-up bust shot framing from chest up, subject face and eyes clearly visible in upper-center with subtle headroom above the head, cinematic press lighting, magazine cover quality, 4:3 horizontal framing, realistic modern setting, no text, no watermark`;
+  const prompt = /head-and-shoulders|bust shot|medium close-up|headroom/i.test(
+    basePrompt,
+  )
+    ? basePrompt
+    : `${basePrompt}, medium close-up bust shot framing, clear face and eyes with subtle headroom above the head, never cropped at forehead`;
   const gen = await renderImageWithConfiguredProvider(
     state,
     prompt,
@@ -3484,9 +3548,15 @@ export function buildMusicReleaseStoryBridgePrompt(
   focus: 'release' | 'comments' = 'release',
 ): string {
   const topComments = (release.comments || [])
-    .slice(0, 3)
+    .slice(0, 4)
     .map((c) => `- ${c.authorName} (${c.badgeLabel || c.tone}): "${c.text}"`)
     .join('\n');
+
+  const featLabel = release.featuringArtist
+    ? ` (ft. ${release.featuringArtist}${release.featuringRole ? ` · ${release.featuringRole}` : ''})`
+    : '';
+  const coverDesc = (release.coverDescription || release.coverPrompt || '').trim();
+  const fullLyrics = (release.lyrics || '').trim();
 
   const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
   const epTracklistSummary =
@@ -3497,36 +3567,53 @@ export function buildMusicReleaseStoryBridgePrompt(
           .map((t) => {
             const num = String(t.trackNumber).padStart(2, '0');
             const feat = t.featuredArtist ? ` feat. ${t.featuredArtist}` : '';
-            const focusLine = (t.lyricBarFocusText || '')
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter(Boolean)
-              .slice(0, 2)
-              .join(' / ');
-            return `  #${num} "${t.title}"${feat}${focusLine ? ` — "${focusLine.slice(0, 110)}"` : ''}`;
+            const trLyrics = (t.lyrics || '').trim();
+            return `  #${num} "${t.title}"${feat}${trLyrics ? `\n${trLyrics}` : ''}`;
           })
           .join('\n')
       : '';
 
+  const chartStats = [
+    release.viewsCount ? `${formatCompactMediaCount(release.viewsCount)} lượt xem` : '',
+    release.spotifyStreams ? `${formatCompactMediaCount(release.spotifyStreams)} lượt stream Spotify` : '',
+    release.likesCount ? `${formatCompactMediaCount(release.likesCount)} lượt thích` : '',
+    release.billboardCurrentRank ? `hạng #${release.billboardCurrentRank} Billboard Hot 100` : '',
+    release.trendingRank ? `hạng #${release.trendingRank} Top Trending` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   if (focus === 'comments') {
     return [
-      `${mcName} mở ứng dụng Video & Âm nhạc trên điện thoại xem luồng bình luận thời gian thực của fan MXH idol dưới sản phẩm "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} bài` : ''} · ${release.genre}, hiện đạt ${formatCompactMediaCount(release.viewsCount)} lượt xem và ${formatCompactMediaCount(release.likesCount)} lượt thích).`,
+      `${mcName} mở ứng dụng Âm nhạc / MXH trên điện thoại xem làn sóng phản ứng đa sắc thái của khán giả, fan và đồng nghiệp dưới sản phẩm "${release.title}"${featLabel} (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} bài` : ''} · ${release.genre}${chartStats ? `, hiện đạt ${chartStats}` : ''}).`,
+      coverDesc ? `Ảnh bìa chính thức của bài (giữ đúng hình ảnh thật, KHÔNG tự bịa ảnh bìa khác): ${coverDesc}` : '',
       epTracklistSummary,
+      !epTracklistSummary && fullLyrics
+        ? `FULL LYRICS CHÍNH THỨC CỦA BÀI HÁT (khán giả & NPC đã nghe trọn vẹn bài hát, KHÔNG ép nghe thử 4 bar):\n${fullLyrics}`
+        : '',
       release.fanBuzzSummary ? `Tình hình dư luận: ${release.fanBuzzSummary}` : '',
       topComments ? `Một số bình luận nổi bật của fan & cộng đồng mạng:\n${topComments}` : '',
-      `Hãy tiếp diễn mạch truyện chính theo bối cảnh hiện tại của ${mcName}, khắc họa phản ứng tự nhiên của ${mcName} và những người xung quanh trước làn sóng bình luận này.`,
+      `Hãy tiếp diễn mạch truyện chính theo bối cảnh hiện tại của ${mcName}, khắc họa phản ứng tự nhiên, đa chiều của ${mcName}, khán giả và các NPC liên quan (chỉ những người thực sự có mặt hoặc có lý do nghe qua nền tảng số — không tự bịa cuộc gặp chưa có).`,
     ]
       .filter(Boolean)
       .join('\n\n');
   }
 
   return [
-    `${mcName} (tài khoản ${release.artistName} ${release.artistHandle}) vừa đăng tải sản phẩm âm nhạc mới "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''} · thể loại ${release.genre}) lên nền tảng Video & Âm nhạc.`,
-    release.description ? `Nội dung / concept chung: ${release.description.slice(0, 260)}` : '',
+    `${mcName} (nghệ danh ${release.artistName}${featLabel} · ${release.artistHandle}) vừa chính thức phát hành sản phẩm âm nhạc "${release.title}"${featLabel} (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''} · thể loại ${release.genre}${release.distributorName ? ` · phát hành qua ${release.distributorName}` : ''}).`,
+    release.description ? `Nội dung / concept chung: ${release.description.slice(0, 320)}` : '',
+    coverDesc
+      ? `Ảnh bìa chính thức (bắt buộc mô tả đúng chi tiết ảnh bìa thật này nếu có nhắc tới, TUYỆT ĐỐI không bịa ảnh bìa khác): ${coverDesc}`
+      : release.coverAvatarData || release.coverThumbData
+        ? `Bài hát đã đính kèm ảnh bìa chính thức trên hệ thống Showbiz Phone (giữ đúng concept "${release.title}", không tự bịa chi tiết thị giác trái ngược).`
+        : '',
+    chartStats ? `Chỉ số hiện tại: ${chartStats}.` : '',
     epTracklistSummary,
-    `Hiện sản phẩm đang đạt ${formatCompactMediaCount(release.viewsCount)} lượt xem, ${formatCompactMediaCount(release.likesCount)} tim${release.trendingRank ? `, giữ hạng #${release.trendingRank} Top Trending` : ''}.`,
-    topComments ? `Phản ứng ban đầu từ fan MXH idol:\n${topComments}` : '',
-    `Hãy diễn giải sự kiện ra mắt sản phẩm âm nhạc này và dư âm thực tế của nó vào thẳng mạch truyện chính, bám sát bối cảnh và nhân vật đang có mặt quanh ${mcName}.`,
+    !epTracklistSummary && fullLyrics
+      ? `TOÀN BỘ LỜI BÀI HÁT (FULL LYRICS — ĐẦY ĐỦ CÁC VERSE/CHORUS/BRIDGE):\n${fullLyrics}`
+      : '',
+    topComments ? `Phản ứng ban đầu từ fan & cộng đồng mạng:\n${topComments}` : '',
+    `Hãy đưa sự kiện phát hành này vào mạch truyện chính: để NPC, khán giả MXH và fan nghe TRỌN BÀI một cách tự nhiên rồi phản ứng đa sắc thái theo cá tính từng người (trích dẫn câu lyric đắt giá, nhận xét vibe/giai điệu/phối khí/sản xuất). KHÔNG yêu cầu người chơi dán lại lyric hay ảnh bìa, KHÔNG ép định dạng "4 bar nghe thử", và KHÔNG tự bịa việc nhân vật chưa quen đang ở cạnh ${mcName}.`,
   ]
     .filter(Boolean)
     .join('\n\n');

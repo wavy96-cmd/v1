@@ -44,6 +44,11 @@ import {
 } from '../utils/showbizArtistProfile';
 import { formatCompactMediaCount } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
+import {
+  buildCelebrityRelationshipStoryPrompt,
+  findArtistRelationshipRecord,
+  getCelebrityRelationshipStatusMeta,
+} from '../utils/showbizSyncEngine';
 import { compressAvatarSourceTo128 } from '../utils/storage';
 
 interface ShowbizArtistProfileViewProps {
@@ -116,13 +121,13 @@ const ProfileAvatar: React.FC<{
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-sky-400/45 sm:h-[72px] sm:w-[72px]"
+        className="aspect-square h-16 w-16 shrink-0 rounded-full bg-slate-900 object-cover object-[50%_18%] ring-2 ring-sky-400/45 sm:h-[72px] sm:w-[72px]"
       />
     );
   }
 
   return (
-    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500/35 via-indigo-500/30 to-fuchsia-500/30 text-lg font-extrabold text-sky-100 ring-2 ring-sky-400/40 sm:h-[72px] sm:w-[72px]">
+    <div className="flex aspect-square h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 text-lg font-extrabold text-sky-200 ring-2 ring-sky-400/35 sm:h-[72px] sm:w-[72px]">
       {initials}
     </div>
   );
@@ -140,12 +145,18 @@ const ProfilePostImage: React.FC<{
     kind: 'misc',
     enabled: Boolean(src),
   });
-  if (!resolvedUrl) return null;
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedUrl]);
+
+  if (!resolvedUrl || imgError) return null;
   return (
     <button
       type="button"
       onClick={() => onClick(resolvedUrl)}
-      className="block w-full overflow-hidden rounded-xl ring-1 ring-white/[0.08]"
+      className="block w-full overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/[0.08]"
     >
       <img
         src={resolvedUrl}
@@ -153,7 +164,8 @@ const ProfilePostImage: React.FC<{
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
-        className="max-h-56 w-full object-cover"
+        onError={() => setImgError(true)}
+        className="max-h-72 w-full object-cover object-[50%_20%]"
       />
     </button>
   );
@@ -602,6 +614,57 @@ export const ShowbizArtistProfileView: React.FC<ShowbizArtistProfileViewProps> =
             </span>
             <span className="text-slate-400">{profile.reputationNote}</span>
           </div>
+
+          {/* Celebrity Dating / Rumor / Marriage Status */}
+          {(() => {
+            if (profile.isMc) return null;
+            const relRecord = findArtistRelationshipRecord(phone, profile.name);
+            if (!relRecord) return null;
+            const relMeta = getCelebrityRelationshipStatusMeta(relRecord.status);
+            return (
+              <div className="space-y-1.5 rounded-xl bg-[#090f1d] p-2.5 ring-1 ring-inset ring-white/[0.08]">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold ${relMeta.badgeClass}`}
+                    >
+                      <Heart className="h-2.5 w-2.5 shrink-0" />
+                      <span>{relMeta.fullLabel}</span>
+                    </span>
+                    {relRecord.partnerName && (
+                      <span className="text-[11px] font-semibold text-slate-100">
+                        · {relRecord.partnerName}
+                      </span>
+                    )}
+                  </div>
+                  {relRecord.storyDateLabel && (
+                    <span className="text-[10px] text-slate-400">
+                      {relRecord.isBreakingToday ? 'Mới hôm nay · ' : ''}
+                      {relRecord.storyDateLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] leading-snug text-slate-300">
+                  {relRecord.headline}
+                </p>
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onBridgeToStory(
+                        buildCelebrityRelationshipStoryPrompt(relRecord, mc.name),
+                        { autoSend: true },
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2 py-1 text-[10.5px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-500/25"
+                  >
+                    <BookOpenCheck className="h-3 w-3 shrink-0" />
+                    <span>Đưa tin đời tư vào truyện</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Synchronized Key Metrics Grid */}
           <div className="grid grid-cols-3 gap-2">

@@ -1763,7 +1763,7 @@ export function PortraitBankPanel({
                           alt={`Chân dung ${p.name}`}
                           keyHint={`portrait_${p.id}_${p.updatedAt || 0}`}
                           compactError
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-cover object-[50%_18%]"
                         />
                         <span className="pointer-events-none absolute bottom-1 right-1 rounded-md bg-[#0a101d]/75 p-0.5 text-slate-100 opacity-80 backdrop-blur-xs transition-opacity group-hover:opacity-100">
                           <Maximize2 className="h-3 w-3" />
@@ -1792,7 +1792,7 @@ export function PortraitBankPanel({
                           alt={`Ảnh mẫu ${p.name}`}
                           keyHint={`ref_${p.id}`}
                           compactError
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-cover object-[50%_18%]"
                         />
                       </span>
                     )}
@@ -1970,7 +1970,7 @@ export function PortraitBankPanel({
                                 src={editReferenceImageData}
                                 alt={`Ảnh mẫu người thật ${p.name}`}
                                 referrerPolicy="no-referrer"
-                                className="h-11 w-11 shrink-0 rounded-md object-cover ring-1 ring-white/15"
+                                className="h-11 w-11 shrink-0 rounded-md object-cover object-[50%_18%] ring-1 ring-white/15"
                               />
                               <p className="text-[10px] leading-snug text-emerald-100/90">
                                 Ưu tiên ảnh mẫu người thật này để AI đối chiếu nét mặt và viết prompt chuẩn trước khi vẽ.
@@ -2327,7 +2327,7 @@ export function PortraitBankPanel({
                             src={p.referenceImageData}
                             alt={`Ảnh mẫu người thật ${p.name}`}
                             referrerPolicy="no-referrer"
-                            className="h-10 w-10 shrink-0 rounded-md object-cover ring-1 ring-emerald-300/40"
+                            className="h-10 w-10 shrink-0 rounded-md object-cover object-[50%_18%] ring-1 ring-emerald-300/40"
                           />
                           <div className="min-w-0">
                             <div className="text-[10px] font-semibold text-emerald-200">
@@ -2796,7 +2796,7 @@ export function PortraitBankPanel({
                             alt={`Xem trước Avatar ${p.name}`}
                             keyHint={`url_preview_${p.id}`}
                             compactError
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-cover object-[50%_18%]"
                           />
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">

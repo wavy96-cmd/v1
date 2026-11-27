@@ -54,9 +54,11 @@ import {
   countUnreadContractOffers,
   countUnreadEventInvitations,
   createCustomShowbizContract,
+  createOrAttachFeaturingCollab,
   declineShowbizContract,
   declineShowbizEventInvitation,
   detectMainContractConflicts,
+  detectStoryFeaturingOffers,
   estimateDeliverableDurationMinutes,
   evaluateContractMarketLeverage,
   formatDurationMinutesVi,
@@ -152,6 +154,7 @@ interface ContractCardItemProps {
     deliverableId: string,
   ) => void;
   onCancel: (contract: ShowbizContractItem) => void;
+  onConfigureFeaturing?: (contract: ShowbizContractItem) => void;
   onBridge: (
     contract: ShowbizContractItem,
     mode: 'offer' | 'signed' | 'progress' | 'completed',
@@ -168,6 +171,7 @@ const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
     onDecline,
     onCompleteDeliverable,
     onCancel,
+    onConfigureFeaturing,
     onBridge,
   }) => {
     const isOffer = item.status === 'offer' || item.status === 'negotiating';
@@ -231,6 +235,26 @@ const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
             <div className="mt-1 text-xs font-semibold text-slate-200">
               {item.roleTitle}
             </div>
+            {(item.featuringArtist || item.linkedTrackTitle || item.sourceOrigin === 'story') && (
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {item.featuringArtist && (
+                  <span className="rounded-md bg-fuchsia-500/20 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-200 ring-1 ring-inset ring-fuchsia-400/35">
+                    ft. {item.featuringArtist}
+                    {item.featuringRole ? ` · ${item.featuringRole}` : ''}
+                  </span>
+                )}
+                {item.linkedTrackTitle && (
+                  <span className="rounded-md bg-sky-500/18 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30">
+                    Bài: “{item.linkedTrackTitle}”
+                  </span>
+                )}
+                {item.sourceOrigin === 'story' && (
+                  <span className="rounded-md bg-emerald-500/18 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+                    Từ cốt truyện
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="shrink-0 text-right">
@@ -523,6 +547,19 @@ const ContractCardItem: React.FC<ContractCardItemProps> = React.memo(
             </button>
           )}
 
+          {item.partnerType === 'artist_collab' &&
+            (isOffer || isActive) &&
+            onConfigureFeaturing && (
+              <button
+                type="button"
+                onClick={() => onConfigureFeaturing(item)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-fuchsia-500/18 px-2.5 text-[11px] font-semibold text-fuchsia-100 ring-1 ring-inset ring-fuchsia-400/35 hover:bg-fuchsia-500/28 whitespace-nowrap"
+              >
+                <Music2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{item.linkedTrackTitle ? 'Đổi bài Ft.' : 'Gắn bài Ft.'}</span>
+              </button>
+            )}
+
           <button
             type="button"
             onClick={() =>
@@ -688,6 +725,28 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
     const [customTerms, setCustomTerms] = useState('');
     const [customSignNow, setCustomSignNow] = useState(true);
 
+    // 2-Way Featuring (ft.) Music Collab Drawer
+    const [featOpen, setFeatOpen] = useState(false);
+    const [featEditingContractId, setFeatEditingContractId] = useState<string>('');
+    const [featArtist, setFeatArtist] = useState('');
+    const [featRole, setFeatRole] = useState('Góp giọng Verse & Hook (ft.)');
+    const [featTrackTitle, setFeatTrackTitle] = useState('');
+    const [featSelectedWavId, setFeatSelectedWavId] = useState('');
+    const [featSelectedReleaseId, setFeatSelectedReleaseId] = useState('');
+    const [featValueUsd, setFeatValueUsd] = useState<number>(45000);
+    const [featRoyaltyPct, setFeatRoyaltyPct] = useState<number>(25);
+    const [featActivateNow, setFeatActivateNow] = useState(true);
+
+    const studioWavFiles = economy.studioWavFiles || [];
+    const musicReleases = phone.musicReleases || [];
+    const quickContactArtists = useMemo(
+      () =>
+        (phone.contacts || [])
+          .filter((c) => c.name && c.name.trim().length >= 2)
+          .slice(0, 8),
+      [phone.contacts],
+    );
+
     // Signing account preference per session
     const [signAccount, setSignAccount] = useState<ShowbizBankAccountMode>(
       economy.companyFounded ? 'company' : 'personal',
@@ -827,17 +886,84 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
     const latestRef = useRef({ state, phone, economy, signAccount, mcName: mc.name });
     latestRef.current = { state, phone, economy, signAccount, mcName: mc.name };
 
+    // Auto-detect story-born Featuring (ft.) offers when turns advance
+    const lastFeatScanTurnCountRef = useRef<number>(-1);
+    useEffect(() => {
+      const turnCount = state.turns?.length || 0;
+      if (turnCount === 0 || lastFeatScanTurnCountRef.current === turnCount) return;
+      lastFeatScanTurnCountRef.current = turnCount;
+      const detected = detectStoryFeaturingOffers(state, phone, economy);
+      if (detected.addedCount > 0) {
+        onUpdateEconomy((prev) => ({
+          ...prev,
+          contracts: detected.contracts,
+        }));
+      }
+    }, [state, phone, economy, onUpdateEconomy]);
+
     const handleFetchLocalOffers = () => {
-      const res = generateInboundContractOffers(state, phone, economy, {
+      const storyFt = detectStoryFeaturingOffers(state, phone, economy);
+      const baseEco: ShowbizEconomyState =
+        storyFt.addedCount > 0
+          ? { ...economy, contracts: storyFt.contracts }
+          : economy;
+      const res = generateInboundContractOffers(state, phone, baseEco, {
         count: 2,
         focusType: partnerFilter,
       });
       onUpdateEconomy(() => res.nextEconomy);
       setSubTab('offers');
+      const totalAdded = res.added.length + storyFt.addedCount;
       onShowBanner?.(
-        res.added.length > 0
-          ? `${res.manager.name} vừa chuyển ${res.added.length} lời mời hợp tác mới.`
+        totalAdded > 0
+          ? `${res.manager.name} vừa cập nhật ${totalAdded} lời mời mới${storyFt.addedCount > 0 ? ` (gồm ${storyFt.addedCount} kèo ft. từ cốt truyện)` : ''}.`
           : 'Các đối tác phù hợp hiện đã có trong hộp lời mời hoặc đang triển khai.',
+        'info',
+      );
+    };
+
+    const handleOpenFeaturingForContract = useCallback(
+      (contract: ShowbizContractItem) => {
+        setFeatEditingContractId(contract.id);
+        setFeatArtist(contract.featuringArtist || contract.partnerName || '');
+        setFeatRole(contract.featuringRole || 'Góp giọng Verse & Hook (ft.)');
+        setFeatTrackTitle(contract.linkedTrackTitle || '');
+        setFeatSelectedWavId(contract.linkedWavId || '');
+        setFeatSelectedReleaseId(contract.linkedReleaseId || '');
+        setFeatValueUsd(contract.totalValueUsd || 45000);
+        setFeatRoyaltyPct(contract.royaltyPct || 25);
+        setFeatActivateNow(contract.status === 'active');
+        setFeatOpen(true);
+      },
+      [],
+    );
+
+    const handleSaveFeaturingCollab = (alsoBridgeToStory: boolean) => {
+      const res = createOrAttachFeaturingCollab(state, phone, economy, {
+        featuringArtist: featArtist,
+        featuringRole: featRole,
+        trackTitle: featTrackTitle,
+        linkedWavId: featSelectedWavId || undefined,
+        linkedReleaseId: featSelectedReleaseId || undefined,
+        existingContractId: featEditingContractId || undefined,
+        totalValueUsd: featValueUsd,
+        royaltyPct: featRoyaltyPct,
+        sourceOrigin: 'phone',
+        activateImmediately: featActivateNow,
+      });
+      if (!res.ok) {
+        onShowBanner?.(res.error, 'err');
+        return;
+      }
+      onUpdatePhone(() => res.nextPhone);
+      setFeatOpen(false);
+      setFeatEditingContractId('');
+      setSubTab(featActivateNow ? 'active' : 'offers');
+      if (alsoBridgeToStory) {
+        onBridgeToStory(res.storyBridgePrompt, { autoSend: true });
+      }
+      onShowBanner?.(
+        `Đã đồng bộ 2 chiều kèo Featuring "${res.contract.linkedTrackTitle}" (ft. ${res.contract.featuringArtist}) giữa Hợp đồng, Studio & Cốt truyện!`,
         'info',
       );
     };
@@ -1300,6 +1426,21 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
                   )}
                   <button
                     type="button"
+                    onClick={() => {
+                      setFeatEditingContractId('');
+                      setFeatOpen((v) => !v);
+                    }}
+                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-transform duration-75 active:scale-95 whitespace-nowrap ${
+                      featOpen
+                        ? 'bg-fuchsia-500/30 text-fuchsia-50 ring-fuchsia-400/50'
+                        : 'bg-fuchsia-500/18 text-fuchsia-100 ring-fuchsia-400/35 hover:bg-fuchsia-500/28'
+                    }`}
+                  >
+                    <Music2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>+ Kèo Ft. nhạc</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setCustomOpen((v) => !v)}
                     title="Ghi nhận hợp đồng đã thỏa thuận trong truyện"
                     className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-slate-200 ring-1 ring-inset ring-white/[0.1] transition-transform duration-75 hover:bg-white/[0.12] active:scale-95"
@@ -1646,6 +1787,186 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
               </div>
             </div>
 
+            {/* 2-Way Featuring (ft.) Music Collab Drawer */}
+            {featOpen && (
+              <div className="space-y-2.5 rounded-2xl border border-fuchsia-400/35 bg-[#121629] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-fuchsia-100">
+                    <Music2 className="h-4 w-4 shrink-0 text-fuchsia-300" />
+                    <span>
+                      {featEditingContractId
+                        ? 'Gắn bài hát & chốt dự án Featuring (ft.)'
+                        : 'Tạo / Kết hợp ca khúc Featuring (ft.) · Đồng bộ 2 chiều'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeatOpen(false);
+                      setFeatEditingContractId('');
+                    }}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.06] hover:text-slate-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Quick pick existing track from Studio .wav or Music Releases */}
+                {(studioWavFiles.length > 0 || musicReleases.length > 0) && (
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-semibold text-slate-300">
+                      Chọn nhanh bài có sẵn từ Studio (.wav) / Kho nhạc (hoặc nhập tên bài mới bên dưới):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {studioWavFiles.slice(0, 6).map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => {
+                            setFeatSelectedWavId(w.id);
+                            setFeatSelectedReleaseId('');
+                            setFeatTrackTitle(w.title);
+                            if (w.featuringArtist && !featArtist.trim()) {
+                              setFeatArtist(w.featuringArtist);
+                            }
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-semibold ring-1 ring-inset ${
+                            featSelectedWavId === w.id
+                              ? 'bg-sky-500/28 text-sky-50 ring-sky-400/50'
+                              : 'bg-[#090f1d] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          WAV: {w.title}
+                        </button>
+                      ))}
+                      {musicReleases.slice(0, 6).map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            setFeatSelectedReleaseId(r.id);
+                            setFeatSelectedWavId('');
+                            setFeatTrackTitle(r.title);
+                            if (r.featuringArtist && !featArtist.trim()) {
+                              setFeatArtist(r.featuringArtist);
+                            }
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-semibold ring-1 ring-inset ${
+                            featSelectedReleaseId === r.id
+                              ? 'bg-emerald-500/28 text-emerald-50 ring-emerald-400/50'
+                              : 'bg-[#090f1d] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          Đã phát hành: {r.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={featTrackTitle}
+                    onChange={(e) => {
+                      setFeatTrackTitle(e.target.value);
+                      setFeatSelectedWavId('');
+                      setFeatSelectedReleaseId('');
+                    }}
+                    placeholder="Tên ca khúc hợp tác (chọn ở trên hoặc nhập bài mới)"
+                    className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50"
+                  />
+                  <input
+                    type="text"
+                    value={featArtist}
+                    onChange={(e) => setFeatArtist(e.target.value)}
+                    placeholder="Nghệ sĩ / nhân vật ft. (VD: Jennie, Rosé, SZA...)"
+                    className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50"
+                  />
+                </div>
+
+                {quickContactArtists.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] text-slate-400">Chọn nhanh NPC:</span>
+                    {quickContactArtists.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setFeatArtist(c.name)}
+                        className="rounded-md bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-slate-200 ring-1 ring-inset ring-white/[0.08] hover:bg-fuchsia-500/22 hover:text-fuchsia-100"
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={featRole}
+                    onChange={(e) => setFeatRole(e.target.value)}
+                    placeholder="Vai trò ft. (Verse 2, Hook, Producer...)"
+                    className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50 sm:col-span-2"
+                  />
+                  <CurrencyInput
+                    value={featValueUsd}
+                    onChangeValue={setFeatValueUsd}
+                    placeholder="Giá trị thỏa thuận USD"
+                    className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs font-semibold text-slate-100 tabular-nums ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={featActivateNow}
+                        onChange={(e) => setFeatActivateNow(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded"
+                      />
+                      <span>Chốt &amp; kích hoạt ngay</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>Chia royalty:</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={50}
+                        value={featRoyaltyPct}
+                        onChange={(e) =>
+                          setFeatRoyaltyPct(
+                            Math.max(5, Math.min(50, Number(e.target.value) || 25)),
+                          )
+                        }
+                        className="w-14 rounded-lg bg-[#090f1d] px-2 py-1 text-center text-xs font-bold text-fuchsia-200 tabular-nums ring-1 ring-inset ring-white/[0.1]"
+                      />
+                      <span>%</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveFeaturingCollab(false)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-fuchsia-500/25 px-3 text-[11px] font-bold text-fuchsia-50 ring-1 ring-inset ring-fuchsia-400/45 hover:bg-fuchsia-500/35"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Lưu &amp; Đồng bộ 2 chiều</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveFeaturingCollab(true)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500/25 px-3 text-[11px] font-bold text-sky-50 ring-1 ring-inset ring-sky-400/45 hover:bg-sky-500/35"
+                    >
+                      <MessageSquareText className="h-3.5 w-3.5" />
+                      <span>Lưu &amp; Đưa vào truyện</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Custom Contract Entry Drawer */}
             {customOpen && (
               <div className="space-y-2.5 rounded-2xl border border-amber-400/25 bg-[#101829]/95 p-3">
@@ -1772,6 +2093,7 @@ export const ShowbizContractsApp: React.FC<ShowbizContractsAppProps> = React.mem
                     onDecline={handleDecline}
                     onCompleteDeliverable={handleCompleteDeliverable}
                     onCancel={handleCancelContract}
+                    onConfigureFeaturing={handleOpenFeaturingForContract}
                     onBridge={handleBridge}
                   />
                 ))}

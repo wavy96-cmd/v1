@@ -43,6 +43,8 @@ import type {
   ShowbizFameTierId,
   ShowbizFanCommentTone,
   ShowbizFixChatMessage,
+  ShowbizInstagramAccountCategory,
+  ShowbizInstagramRankEntry,
   ShowbizLyricBarPresetId,
   ShowbizManagerProfile,
   ShowbizMarketAsset,
@@ -2608,6 +2610,7 @@ interface TierDirtyTracker {
   companionMemories: ArkState['companionMemories'] | null;
   companionPortraits: ArkState['companionPortraits'] | null;
   companionContexts: ArkState['companionContexts'] | null;
+  companionPhones: ArkState['companionPhones'] | null;
   animeJourneyHistory: ArkState['animeJourneyHistory'] | null;
   lobbyBgDataUrl: string | null;
   checkpoint: ArkState['checkpoint'] | undefined;
@@ -3642,6 +3645,7 @@ async function performSaveAutoSaveToIndexedDb(
     prev.companionMemories !== state.companionMemories ||
     prev.companionPortraits !== state.companionPortraits ||
     prev.companionContexts !== state.companionContexts ||
+    prev.companionPhones !== state.companionPhones ||
     prev.animeJourneyHistory !== state.animeJourneyHistory;
   const heavyAssetsDirty =
     !prev ||
@@ -3669,9 +3673,11 @@ async function performSaveAutoSaveToIndexedDb(
     },
     memory: state.memory || createDefaultMemoryConfig(),
     portraitBank: lightBank,
+    showbizPhone: state.showbizPhone || createDefaultShowbizPhoneState(),
     companions: state.companions || [],
     activeCompanionId: state.activeCompanionId || '',
     activeStoryCompanionId: state.activeStoryCompanionId ?? null,
+    activeSlotId: state.activeSlotId ?? null,
   };
 
   const hotRecord = {
@@ -3710,6 +3716,7 @@ async function performSaveAutoSaveToIndexedDb(
           companionMemories: state.companionMemories || {},
           companionPortraits: state.companionPortraits || {},
           companionContexts: state.companionContexts || {},
+          companionPhones: state.companionPhones || {},
           animeJourneyHistory: state.animeJourneyHistory || [],
         },
       });
@@ -3743,6 +3750,7 @@ async function performSaveAutoSaveToIndexedDb(
       companionMemories: state.companionMemories,
       companionPortraits: state.companionPortraits,
       companionContexts: state.companionContexts,
+      companionPhones: state.companionPhones,
       animeJourneyHistory: state.animeJourneyHistory,
       lobbyBgDataUrl: state.lobbyBgDataUrl || '',
       checkpoint: state.checkpoint,
@@ -3970,6 +3978,8 @@ export async function loadAutoSaveFromIndexedDb(): Promise<LoadedAutoSaveRecord 
               compData?.companionPortraits ?? hotPayload.companionPortraits ?? {},
             companionContexts:
               compData?.companionContexts ?? hotPayload.companionContexts ?? {},
+            companionPhones:
+              compData?.companionPhones ?? hotPayload.companionPhones ?? {},
             animeJourneyHistory:
               compData?.animeJourneyHistory ?? hotPayload.animeJourneyHistory ?? [],
             lobbyBgDataUrl:
@@ -4367,8 +4377,25 @@ function buildSlimShowbizPhoneForLs(
     }
     return src;
   };
+  const keepCompactThumb = (src?: string): string | undefined => {
+    if (!src) return src;
+    if (src.startsWith('data:image/') && src.length > 26_000) {
+      return undefined;
+    }
+    return src;
+  };
+  const compactUndo =
+    base.assistantUndoSnapshot &&
+    (base.assistantUndoSnapshot.snapshotJson?.length || 0) +
+      (base.assistantUndoSnapshot.rootStateSnapshotJson?.length || 0) <=
+      260_000
+      ? base.assistantUndoSnapshot
+      : undefined;
   return {
     ...base,
+    // Giữ undo snapshot gọn trong hot-cache localStorage để nút Hoàn tác sống sót sau reload mobile (bản nặng vẫn lưu ở IndexedDB)
+    assistantUndoSnapshot: compactUndo,
+    customMcAvatarData: stripHeavyInline(base.customMcAvatarData),
     wallpaper: base.wallpaper
       ? {
           ...base.wallpaper,
@@ -4383,7 +4410,62 @@ function buildSlimShowbizPhoneForLs(
       ...p,
       authorAvatarData: stripHeavyInline(p.authorAvatarData),
       imageData: stripHeavyInline(p.imageData),
+      coverThumbData: keepCompactThumb(p.coverThumbData),
+      ...(p.sharedNews
+        ? {
+            sharedNews: {
+              ...p.sharedNews,
+              thumbnailData: stripHeavyInline(p.sharedNews.thumbnailData),
+            },
+          }
+        : {}),
     })),
+    ...(base.newsArticles
+      ? {
+          newsArticles: base.newsArticles.map((a) => ({
+            ...a,
+            thumbnailData: stripHeavyInline(a.thumbnailData),
+          })),
+        }
+      : {}),
+    ...(base.trendingVideos
+      ? {
+          trendingVideos: base.trendingVideos.map((v) => ({
+            ...v,
+            thumbnailData: stripHeavyInline(v.thumbnailData),
+          })),
+        }
+      : {}),
+    ...(base.musicReleases
+      ? {
+          musicReleases: base.musicReleases.map((r) => ({
+            ...r,
+            coverAvatarData: stripHeavyInline(r.coverAvatarData),
+            coverThumbData: keepCompactThumb(r.coverThumbData),
+          })),
+        }
+      : {}),
+    ...(base.distributionHistory
+      ? {
+          distributionHistory: base.distributionHistory.map((d) => ({
+            ...d,
+            coverAvatarData: stripHeavyInline(d.coverAvatarData),
+            coverThumbData: keepCompactThumb(d.coverThumbData),
+          })),
+        }
+      : {}),
+    ...(base.economy?.studioWavFiles
+      ? {
+          economy: {
+            ...base.economy,
+            studioWavFiles: base.economy.studioWavFiles.map((w) => ({
+              ...w,
+              coverAvatarData: stripHeavyInline(w.coverAvatarData),
+              coverThumbData: keepCompactThumb(w.coverThumbData),
+            })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -4448,9 +4530,11 @@ function buildSlimLocalStoragePayload(
     companionMemories: {},
     companionPortraits: {},
     companionContexts: {},
+    companionPhones: {},
     animeJourneyHistory: [],
     activeCompanionId: state.activeCompanionId || '',
     activeStoryCompanionId: state.activeStoryCompanionId ?? null,
+    activeSlotId: state.activeSlotId ?? null,
   };
 }
 
@@ -4859,6 +4943,13 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 ? { seenAt: msg.seenAt }
                 : {}),
               ...(msg.seenOnly ? { seenOnly: true } : {}),
+              ...(typeof msg.storyClockMinutes === 'number' &&
+              Number.isFinite(msg.storyClockMinutes)
+                ? { storyClockMinutes: Math.trunc(msg.storyClockMinutes) }
+                : {}),
+              ...(typeof msg.storyDateLabel === 'string' && msg.storyDateLabel.trim()
+                ? { storyDateLabel: msg.storyDateLabel.trim().slice(0, 48) }
+                : {}),
             };
           })
           .filter((x): x is ShowbizPhoneMessage => Boolean(x))
@@ -5198,6 +5289,9 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       isMc: isMcPost,
       content,
       ...(imageData ? { imageData } : {}),
+      ...(typeof post.coverThumbData === 'string' && post.coverThumbData.trim()
+        ? { coverThumbData: post.coverThumbData.trim() }
+        : {}),
       ...(typeof post.imageCaption === 'string' && post.imageCaption.trim()
         ? { imageCaption: post.imageCaption.trim() }
         : {}),
@@ -5245,6 +5339,16 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           : undefined,
       ...(typeof post.isDrama === 'boolean'
         ? { isDrama: post.isDrama }
+        : {}),
+      ...(typeof post.storyClockMinutes === 'number' &&
+      Number.isFinite(post.storyClockMinutes)
+        ? { storyClockMinutes: Math.trunc(post.storyClockMinutes) }
+        : {}),
+      ...(typeof post.storyDateLabel === 'string' && post.storyDateLabel.trim()
+        ? { storyDateLabel: post.storyDateLabel.trim().slice(0, 48) }
+        : {}),
+      ...(typeof post.storyDayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(post.storyDayKey.trim())
+        ? { storyDayKey: post.storyDayKey.trim() }
         : {}),
     };
   };
@@ -5436,6 +5540,12 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             e.coverUrl.trim().startsWith('data:image/') ||
             e.coverUrl.trim().startsWith('idb-media://'))
             ? { coverUrl: e.coverUrl.trim().slice(0, 1500) }
+            : {}),
+          ...(typeof e.coverThumbData === 'string' && e.coverThumbData.trim()
+            ? { coverThumbData: e.coverThumbData.trim() }
+            : {}),
+          ...(typeof e.featuringArtist === 'string' && e.featuringArtist.trim()
+            ? { featuringArtist: e.featuringArtist.trim().slice(0, 80) }
             : {}),
         };
       })
@@ -6197,6 +6307,30 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 c.lastProgressNote.trim()
                   ? { lastProgressNote: c.lastProgressNote.trim().slice(0, 180) }
                   : {}),
+                ...(typeof c.featuringArtist === 'string' &&
+                c.featuringArtist.trim()
+                  ? { featuringArtist: c.featuringArtist.trim().slice(0, 80) }
+                  : {}),
+                ...(typeof c.featuringRole === 'string' &&
+                c.featuringRole.trim()
+                  ? { featuringRole: c.featuringRole.trim().slice(0, 140) }
+                  : {}),
+                ...(typeof c.linkedTrackTitle === 'string' &&
+                c.linkedTrackTitle.trim()
+                  ? { linkedTrackTitle: c.linkedTrackTitle.trim().slice(0, 110) }
+                  : {}),
+                ...(typeof c.linkedWavId === 'string' && c.linkedWavId.trim()
+                  ? { linkedWavId: c.linkedWavId.trim().slice(0, 64) }
+                  : {}),
+                ...(typeof c.linkedReleaseId === 'string' &&
+                c.linkedReleaseId.trim()
+                  ? { linkedReleaseId: c.linkedReleaseId.trim().slice(0, 64) }
+                  : {}),
+                ...(c.sourceOrigin === 'phone' ||
+                c.sourceOrigin === 'story' ||
+                c.sourceOrigin === 'manual'
+                  ? { sourceOrigin: c.sourceOrigin }
+                  : {}),
               };
             })
             .filter((x): x is ShowbizContractItem => Boolean(x))
@@ -6553,7 +6687,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                       ? w.genre.trim().slice(0, 48)
                       : 'Pop / R&B',
                   lyrics:
-                    typeof w.lyrics === 'string' ? w.lyrics.trim().slice(0, 8000) : '',
+                    typeof w.lyrics === 'string' ? w.lyrics.trim().slice(0, 24000) : '',
                   ...(lyricBarPresetId ? { lyricBarPresetId } : {}),
                   ...(typeof w.lyricBarFocusText === 'string' &&
                   w.lyricBarFocusText.trim()
@@ -6594,6 +6728,24 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                     : {}),
                   ...(equippedGearNames && equippedGearNames.length > 0
                     ? { equippedGearNames }
+                    : {}),
+                  ...(typeof w.coverAvatarData === 'string' && w.coverAvatarData.trim()
+                    ? { coverAvatarData: w.coverAvatarData.trim() }
+                    : {}),
+                  ...(typeof w.coverThumbData === 'string' && w.coverThumbData.trim()
+                    ? { coverThumbData: w.coverThumbData.trim() }
+                    : {}),
+                  ...(typeof w.coverDescription === 'string' && w.coverDescription.trim()
+                    ? { coverDescription: w.coverDescription.trim().slice(0, 420) }
+                    : {}),
+                  ...(typeof w.featuringArtist === 'string' && w.featuringArtist.trim()
+                    ? { featuringArtist: w.featuringArtist.trim().slice(0, 80) }
+                    : {}),
+                  ...(typeof w.featuringRole === 'string' && w.featuringRole.trim()
+                    ? { featuringRole: w.featuringRole.trim().slice(0, 140) }
+                    : {}),
+                  ...(typeof w.linkedContractId === 'string' && w.linkedContractId.trim()
+                    ? { linkedContractId: w.linkedContractId.trim().slice(0, 64) }
                     : {}),
                   ...(w.releasedToDistro ? { releasedToDistro: true } : {}),
                   ...(typeof w.releaseId === 'string' && w.releaseId.trim()
@@ -6636,6 +6788,30 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       ...(typeof eco.lastFullShowbizSyncSummary === 'string' &&
       eco.lastFullShowbizSyncSummary.trim()
         ? { lastFullShowbizSyncSummary: eco.lastFullShowbizSyncSummary.trim().slice(0, 220) }
+        : {}),
+      ...(typeof eco.lastAutoOfferTurnCount === 'number' &&
+      Number.isFinite(eco.lastAutoOfferTurnCount)
+        ? { lastAutoOfferTurnCount: Math.max(0, Math.round(eco.lastAutoOfferTurnCount)) }
+        : {}),
+      ...(typeof eco.lastAutoOfferClockMinutes === 'number' &&
+      Number.isFinite(eco.lastAutoOfferClockMinutes)
+        ? { lastAutoOfferClockMinutes: Math.trunc(eco.lastAutoOfferClockMinutes) }
+        : {}),
+      ...(typeof eco.lastBigArtistOfferClockMinutes === 'number' &&
+      Number.isFinite(eco.lastBigArtistOfferClockMinutes)
+        ? { lastBigArtistOfferClockMinutes: Math.trunc(eco.lastBigArtistOfferClockMinutes) }
+        : {}),
+      ...(Array.isArray(eco.bigArtistOffersWindowClockMinutes)
+        ? {
+            bigArtistOffersWindowClockMinutes: eco.bigArtistOffersWindowClockMinutes
+              .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+              .map((n) => Math.trunc(n))
+              .slice(-12),
+          }
+        : {}),
+      ...(typeof eco.restModeUntilClockMinutes === 'number' &&
+      Number.isFinite(eco.restModeUntilClockMinutes)
+        ? { restModeUntilClockMinutes: Math.trunc(eco.restModeUntilClockMinutes) }
         : {}),
     };
   }
@@ -6947,7 +7123,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                       ? { description: tObj.description.trim().slice(0, 600) }
                       : {}),
                     ...(typeof tObj.lyrics === 'string' && tObj.lyrics.trim()
-                      ? { lyrics: tObj.lyrics.trim().slice(0, 6000) }
+                      ? { lyrics: tObj.lyrics.trim().slice(0, 12000) }
                       : {}),
                     ...(trPreset ? { lyricBarPresetId: trPreset } : {}),
                     ...(typeof tObj.lyricBarFocusText === 'string' &&
@@ -7000,7 +7176,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 : '',
             ...(tracks && tracks.length > 0 ? { tracks } : {}),
             ...(typeof r.lyrics === 'string' && r.lyrics.trim()
-              ? { lyrics: r.lyrics.trim().slice(0, 8000) }
+              ? { lyrics: r.lyrics.trim().slice(0, 24000) }
               : {}),
             ...(lyricBarPresetId ? { lyricBarPresetId } : {}),
             ...(typeof r.lyricBarFocusText === 'string' &&
@@ -7078,6 +7254,22 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             ...(typeof r.coverAvatarData === 'string' &&
             r.coverAvatarData.trim()
               ? { coverAvatarData: r.coverAvatarData.trim() }
+              : {}),
+            ...(typeof r.coverThumbData === 'string' &&
+            r.coverThumbData.trim()
+              ? { coverThumbData: r.coverThumbData.trim() }
+              : {}),
+            ...(typeof r.coverDescription === 'string' &&
+            r.coverDescription.trim()
+              ? { coverDescription: r.coverDescription.trim().slice(0, 420) }
+              : {}),
+            ...(typeof r.featuringArtist === 'string' &&
+            r.featuringArtist.trim()
+              ? { featuringArtist: r.featuringArtist.trim().slice(0, 80) }
+              : {}),
+            ...(typeof r.featuringRole === 'string' &&
+            r.featuringRole.trim()
+              ? { featuringRole: r.featuringRole.trim().slice(0, 140) }
               : {}),
             ...(typeof r.coverPrompt === 'string' && r.coverPrompt.trim()
               ? { coverPrompt: r.coverPrompt.trim().slice(0, 500) }
@@ -7222,6 +7414,16 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             ...(typeof a.bridgedToStoryAt === 'number' &&
             Number.isFinite(a.bridgedToStoryAt)
               ? { bridgedToStoryAt: a.bridgedToStoryAt }
+              : {}),
+            ...(typeof a.storyClockMinutes === 'number' &&
+            Number.isFinite(a.storyClockMinutes)
+              ? { storyClockMinutes: Math.trunc(a.storyClockMinutes) }
+              : {}),
+            ...(typeof a.storyDateLabel === 'string' && a.storyDateLabel.trim()
+              ? { storyDateLabel: a.storyDateLabel.trim().slice(0, 48) }
+              : {}),
+            ...(typeof a.storyDayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.storyDayKey.trim())
+              ? { storyDayKey: a.storyDayKey.trim() }
               : {}),
           };
         })
@@ -7408,6 +7610,72 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           .slice(0, 100)
       : undefined;
 
+  const VALID_IG_CATEGORIES = new Set<string>([
+    'artist',
+    'media_outlet',
+    'journalist_host',
+    'actor',
+    'athlete',
+    'creator_fashion',
+  ]);
+  const instagramTop100: ShowbizInstagramRankEntry[] | undefined =
+    Array.isArray(rec.instagramTop100)
+      ? rec.instagramTop100
+          .map((item, idx): ShowbizInstagramRankEntry | null => {
+            if (!item || typeof item !== 'object') return null;
+            const row = item as Record<string, unknown>;
+            const name =
+              typeof row.name === 'string' ? row.name.trim().slice(0, 64) : '';
+            if (!name) return null;
+            const category: ShowbizInstagramAccountCategory =
+              typeof row.category === 'string' &&
+              VALID_IG_CATEGORIES.has(row.category)
+                ? (row.category as ShowbizInstagramAccountCategory)
+                : 'artist';
+            return {
+              id:
+                typeof row.id === 'string' && row.id.trim()
+                  ? row.id.trim()
+                  : `ig_saved_${idx}`,
+              rank:
+                typeof row.rank === 'number' && Number.isFinite(row.rank)
+                  ? Math.max(1, Math.min(100, Math.round(row.rank)))
+                  : idx + 1,
+              name,
+              handle:
+                typeof row.handle === 'string' && row.handle.trim()
+                  ? row.handle.trim().slice(0, 44)
+                  : '@instagram',
+              category,
+              categoryLabel:
+                typeof row.categoryLabel === 'string' &&
+                row.categoryLabel.trim()
+                  ? row.categoryLabel.trim().slice(0, 36)
+                  : 'Nghệ sĩ',
+              ...(typeof row.roleNote === 'string' && row.roleNote.trim()
+                ? { roleNote: row.roleNote.trim().slice(0, 120) }
+                : {}),
+              followers:
+                typeof row.followers === 'number' &&
+                Number.isFinite(row.followers)
+                  ? Math.max(0, Math.round(row.followers))
+                  : 0,
+              ...(row.verified ? { verified: true } : {}),
+              ...(row.isMain ? { isMain: true } : {}),
+              ...(row.isStoryNpc ? { isStoryNpc: true } : {}),
+              ...(typeof row.avatarData === 'string' && row.avatarData.trim()
+                ? { avatarData: row.avatarData.trim() }
+                : {}),
+              ...(typeof row.countryOrMarket === 'string' &&
+              row.countryOrMarket.trim()
+                ? { countryOrMarket: row.countryOrMarket.trim().slice(0, 32) }
+                : {}),
+            };
+          })
+          .filter((x): x is ShowbizInstagramRankEntry => Boolean(x))
+          .slice(0, 100)
+      : undefined;
+
   const normalizeSpotifyBoard = (
     rawBoard: unknown,
     board: ShowbizSpotifyChartId,
@@ -7487,6 +7755,12 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             e.coverUrl.trim().startsWith('data:image/') ||
             e.coverUrl.trim().startsWith('idb-media://'))
             ? { coverUrl: e.coverUrl.trim().slice(0, 1500) }
+            : {}),
+          ...(typeof e.coverThumbData === 'string' && e.coverThumbData.trim()
+            ? { coverThumbData: e.coverThumbData.trim() }
+            : {}),
+          ...(typeof e.featuringArtist === 'string' && e.featuringArtist.trim()
+            ? { featuringArtist: e.featuringArtist.trim().slice(0, 80) }
             : {}),
         };
       })
@@ -7683,6 +7957,25 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
               d.coverAvatarData.trim()
                 ? { coverAvatarData: d.coverAvatarData.trim() }
                 : {}),
+              ...(typeof d.coverThumbData === 'string' &&
+              d.coverThumbData.trim()
+                ? { coverThumbData: d.coverThumbData.trim() }
+                : {}),
+              ...(typeof d.coverDescription === 'string' &&
+              d.coverDescription.trim()
+                ? { coverDescription: d.coverDescription.trim().slice(0, 420) }
+                : {}),
+              ...(typeof d.featuringArtist === 'string' &&
+              d.featuringArtist.trim()
+                ? { featuringArtist: d.featuringArtist.trim().slice(0, 80) }
+                : {}),
+              ...(typeof d.featuringRole === 'string' &&
+              d.featuringRole.trim()
+                ? { featuringRole: d.featuringRole.trim().slice(0, 140) }
+                : {}),
+              ...(typeof d.lyrics === 'string' && d.lyrics.trim()
+                ? { lyrics: d.lyrics.trim().slice(0, 24000) }
+                : {}),
               ...(typeof d.trackCount === 'number' &&
               Number.isFinite(d.trackCount) &&
               d.trackCount >= 1
@@ -7773,6 +8066,13 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
     ...(typeof rec.lastYoutubeBoardUpdatedAt === 'number' &&
     Number.isFinite(rec.lastYoutubeBoardUpdatedAt)
       ? { lastYoutubeBoardUpdatedAt: rec.lastYoutubeBoardUpdatedAt }
+      : {}),
+    ...(instagramTop100 && instagramTop100.length > 0
+      ? { instagramTop100 }
+      : {}),
+    ...(typeof rec.lastInstagramBoardUpdatedAt === 'number' &&
+    Number.isFinite(rec.lastInstagramBoardUpdatedAt)
+      ? { lastInstagramBoardUpdatedAt: rec.lastInstagramBoardUpdatedAt }
       : {}),
     ...(spotifyCharts ? { spotifyCharts } : {}),
     ...(typeof rec.lastSpotifyUpdatedAt === 'number' &&
@@ -7881,6 +8181,12 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 .map((d) => d.trim().slice(0, 200))
                 .slice(0, 30)
             : [];
+          const rootStateSnapshotJson =
+            typeof snap.rootStateSnapshotJson === 'string' &&
+            snap.rootStateSnapshotJson.trim().length > 2 &&
+            snap.rootStateSnapshotJson.length <= 600_000
+              ? snap.rootStateSnapshotJson
+              : undefined;
           const normalizedSnap: ShowbizAssistantUndoSnapshot = {
             id:
               typeof snap.id === 'string' && snap.id.trim()
@@ -7896,10 +8202,282 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 : 'Lần sửa gần nhất của Trợ lý',
             diffs,
             snapshotJson,
+            ...(rootStateSnapshotJson ? { rootStateSnapshotJson } : {}),
           };
           return { assistantUndoSnapshot: normalizedSnap };
         })()
       : {}),
+    ...(typeof rec.lastSyncedStoryDayKey === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(rec.lastSyncedStoryDayKey.trim())
+      ? { lastSyncedStoryDayKey: rec.lastSyncedStoryDayKey.trim() }
+      : {}),
+    ...(typeof rec.lastSyncedStoryClockMinutes === 'number' &&
+    Number.isFinite(rec.lastSyncedStoryClockMinutes)
+      ? { lastSyncedStoryClockMinutes: Math.trunc(rec.lastSyncedStoryClockMinutes) }
+      : {}),
+    ...(typeof rec.lastSyncedStoryLocation === 'string' &&
+    rec.lastSyncedStoryLocation.trim()
+      ? { lastSyncedStoryLocation: rec.lastSyncedStoryLocation.trim().slice(0, 120) }
+      : {}),
+    ...(typeof rec.stateRevision === 'number' && Number.isFinite(rec.stateRevision)
+      ? { stateRevision: Math.max(0, Math.round(rec.stateRevision)) }
+      : {}),
+    ...(Array.isArray(rec.recentPhoneToStoryEvents)
+      ? (() => {
+          const validKinds = new Set([
+            'contract',
+            'music',
+            'billboard',
+            'social',
+            'news',
+            'dm',
+            'studio',
+          ]);
+          const events = rec.recentPhoneToStoryEvents
+            .map((ev, idx) => {
+              if (!ev || typeof ev !== 'object') return null;
+              const o = ev as Record<string, unknown>;
+              const summary =
+                typeof o.summary === 'string' ? o.summary.trim().slice(0, 220) : '';
+              if (!summary) return null;
+              const kind =
+                typeof o.kind === 'string' && validKinds.has(o.kind)
+                  ? (o.kind as 'contract' | 'music' | 'billboard' | 'social' | 'news' | 'dm' | 'studio')
+                  : 'social';
+              return {
+                id:
+                  typeof o.id === 'string' && o.id.trim()
+                    ? o.id.trim().slice(0, 64)
+                    : `p2s_${idx}_${now}`,
+                kind,
+                summary,
+                ...(typeof o.storyDateLabel === 'string' && o.storyDateLabel.trim()
+                  ? { storyDateLabel: o.storyDateLabel.trim().slice(0, 48) }
+                  : {}),
+                ...(typeof o.storyClockMinutes === 'number' &&
+                Number.isFinite(o.storyClockMinutes)
+                  ? { storyClockMinutes: Math.trunc(o.storyClockMinutes) }
+                  : {}),
+                createdAt:
+                  typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
+                    ? o.createdAt
+                    : now,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            .slice(0, 24);
+          return events.length > 0 ? { recentPhoneToStoryEvents: events } : {};
+        })()
+      : {}),
+    ...(typeof rec.lastCelebrityRelationshipDayKey === 'string' &&
+    rec.lastCelebrityRelationshipDayKey.trim()
+      ? {
+          lastCelebrityRelationshipDayKey: rec.lastCelebrityRelationshipDayKey
+            .trim()
+            .slice(0, 40),
+        }
+      : {}),
+    ...(Array.isArray(rec.seenCelebrityGossipKeys)
+      ? (() => {
+          const seen = Array.from(
+            new Set(
+              rec.seenCelebrityGossipKeys
+                .map((k) => (typeof k === 'string' ? k.trim().slice(0, 120) : ''))
+                .filter(Boolean),
+            ),
+          ).slice(-60);
+          return seen.length > 0 ? { seenCelebrityGossipKeys: seen } : {};
+        })()
+      : {}),
+    ...(Array.isArray(rec.celebrityRelationships)
+      ? (() => {
+          const validStatus = new Set([
+            'public_dating',
+            'rumored_dating',
+            'married_engaged',
+            'single_private',
+          ]);
+          const validOrigins = new Set([
+            'story',
+            'showbiz_roster',
+            'chart_ecosystem',
+            'manual',
+          ]);
+          const records = rec.celebrityRelationships
+            .map((item, idx) => {
+              if (!item || typeof item !== 'object') return null;
+              const o = item as Record<string, unknown>;
+              const artistName =
+                typeof o.artistName === 'string'
+                  ? o.artistName.trim().slice(0, 80)
+                  : '';
+              if (!artistName) return null;
+              const status =
+                typeof o.status === 'string' && validStatus.has(o.status)
+                  ? (o.status as
+                      | 'public_dating'
+                      | 'rumored_dating'
+                      | 'married_engaged'
+                      | 'single_private')
+                  : 'single_private';
+              const sourceOrigin =
+                typeof o.sourceOrigin === 'string' &&
+                validOrigins.has(o.sourceOrigin)
+                  ? (o.sourceOrigin as
+                      | 'story'
+                      | 'showbiz_roster'
+                      | 'chart_ecosystem'
+                      | 'manual')
+                  : 'showbiz_roster';
+              return {
+                id:
+                  typeof o.id === 'string' && o.id.trim()
+                    ? o.id.trim().slice(0, 64)
+                    : `celeb_rel_${idx}_${now}`,
+                artistName,
+                ...(typeof o.artistHandle === 'string' && o.artistHandle.trim()
+                  ? { artistHandle: o.artistHandle.trim().slice(0, 64) }
+                  : {}),
+                ...(typeof o.artistRole === 'string' && o.artistRole.trim()
+                  ? { artistRole: o.artistRole.trim().slice(0, 64) }
+                  : {}),
+                ...(typeof o.partnerName === 'string' && o.partnerName.trim()
+                  ? { partnerName: o.partnerName.trim().slice(0, 80) }
+                  : {}),
+                ...(typeof o.partnerRole === 'string' && o.partnerRole.trim()
+                  ? { partnerRole: o.partnerRole.trim().slice(0, 64) }
+                  : {}),
+                status,
+                statusLabel:
+                  typeof o.statusLabel === 'string' && o.statusLabel.trim()
+                    ? o.statusLabel.trim().slice(0, 80)
+                    : 'Độc thân / Giữ kín đời tư',
+                headline:
+                  typeof o.headline === 'string'
+                    ? o.headline.trim().slice(0, 180)
+                    : '',
+                detail:
+                  typeof o.detail === 'string'
+                    ? o.detail.trim().slice(0, 360)
+                    : '',
+                sourceOrigin,
+                ...(typeof o.storyDayKey === 'string' && o.storyDayKey.trim()
+                  ? { storyDayKey: o.storyDayKey.trim().slice(0, 40) }
+                  : {}),
+                ...(typeof o.storyDateLabel === 'string' &&
+                o.storyDateLabel.trim()
+                  ? { storyDateLabel: o.storyDateLabel.trim().slice(0, 48) }
+                  : {}),
+                ...(typeof o.storyClockMinutes === 'number' &&
+                Number.isFinite(o.storyClockMinutes)
+                  ? { storyClockMinutes: Math.trunc(o.storyClockMinutes) }
+                  : {}),
+                updatedAt:
+                  typeof o.updatedAt === 'number' &&
+                  Number.isFinite(o.updatedAt)
+                    ? o.updatedAt
+                    : now,
+                ...(typeof o.linkedPostId === 'string' && o.linkedPostId.trim()
+                  ? { linkedPostId: o.linkedPostId.trim().slice(0, 64) }
+                  : {}),
+                ...(typeof o.isBreakingToday === 'boolean'
+                  ? { isBreakingToday: o.isBreakingToday }
+                  : {}),
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            .slice(0, 40);
+          return records.length > 0 ? { celebrityRelationships: records } : {};
+        })()
+      : {}),
+  };
+}
+
+/**
+ * Kiểm tra ShowbizPhoneState có chứa dữ liệu thực sự (hợp đồng, nhạc, .wav, bảng tin, DM, tài sản...) hay chỉ là vỏ mặc định rỗng.
+ */
+export function hasSubstantialShowbizPhoneData(
+  phone: ShowbizPhoneState | undefined | null,
+): boolean {
+  if (!phone) return false;
+  if ((phone.musicReleases?.length || 0) > 0) return true;
+  if ((phone.distributionHistory?.length || 0) > 0) return true;
+  if ((phone.economy?.contracts?.length || 0) > 0) return true;
+  if ((phone.economy?.studioWavFiles?.length || 0) > 0) return true;
+  if ((phone.economy?.transactions?.length || 0) > 0) return true;
+  if ((phone.economy?.equipmentCatalog?.length || 0) > 0) return true;
+  if ((phone.posts?.length || 0) > 0) return true;
+  if ((phone.newsArticles?.length || 0) > 0) return true;
+  if (Object.values(phone.dmThreads || {}).some((list) => list.length > 0)) return true;
+  if ((phone.contacts?.length || 0) > 0) return true;
+  return false;
+}
+
+/**
+ * Gộp an toàn ShowbizPhoneState khi khôi phục giữa IndexedDB và localStorage:
+ * ưu tiên bản giàu dữ liệu hơn và KHÔNG BAO GIỜ ghi đè mất hợp đồng đã ký, file .wav, nhạc đã phát hành, BXH hay DM.
+ */
+export function mergeShowbizPhoneSafely(
+  primary: ShowbizPhoneState | undefined | null,
+  fallback: ShowbizPhoneState | undefined | null,
+): ShowbizPhoneState {
+  const hasPrimary = hasSubstantialShowbizPhoneData(primary);
+  const hasFallback = hasSubstantialShowbizPhoneData(fallback);
+  if (!hasPrimary && hasFallback && fallback) return fallback;
+  if (hasPrimary && !hasFallback && primary) return primary;
+  if (!primary && !fallback) return createDefaultShowbizPhoneState();
+  const a = primary || createDefaultShowbizPhoneState();
+  const b = fallback || createDefaultShowbizPhoneState();
+
+  // Nếu một bên có stateRevision cao hơn rõ rệt và cũng đầy đủ dữ liệu cốt lõi thì chọn nó làm gốc
+  const aRev = a.stateRevision || 0;
+  const bRev = b.stateRevision || 0;
+  const aScore =
+    (a.economy?.contracts?.filter((c) => c.status === 'active' || c.status === 'completed').length || 0) * 10 +
+    (a.musicReleases?.length || 0) * 8 +
+    (a.economy?.studioWavFiles?.length || 0) * 8 +
+    (a.posts?.length || 0) +
+    Object.values(a.dmThreads || {}).reduce((s, arr) => s + arr.length, 0);
+  const bScore =
+    (b.economy?.contracts?.filter((c) => c.status === 'active' || c.status === 'completed').length || 0) * 10 +
+    (b.musicReleases?.length || 0) * 8 +
+    (b.economy?.studioWavFiles?.length || 0) * 8 +
+    (b.posts?.length || 0) +
+    Object.values(b.dmThreads || {}).reduce((s, arr) => s + arr.length, 0);
+
+  const base = bRev > aRev && bScore >= aScore ? b : aScore >= bScore ? a : b;
+  const other = base === a ? b : a;
+
+  const mergedReleases =
+    (base.musicReleases?.length || 0) >= (other.musicReleases?.length || 0)
+      ? base.musicReleases
+      : other.musicReleases;
+  const mergedDistro =
+    (base.distributionHistory?.length || 0) >= (other.distributionHistory?.length || 0)
+      ? base.distributionHistory
+      : other.distributionHistory;
+  const mergedContracts =
+    (base.economy?.contracts?.length || 0) >= (other.economy?.contracts?.length || 0)
+      ? base.economy?.contracts
+      : other.economy?.contracts;
+  const mergedWavs =
+    (base.economy?.studioWavFiles?.length || 0) >= (other.economy?.studioWavFiles?.length || 0)
+      ? base.economy?.studioWavFiles
+      : other.economy?.studioWavFiles;
+
+  return {
+    ...other,
+    ...base,
+    musicReleases: mergedReleases,
+    distributionHistory: mergedDistro,
+    economy: base.economy || other.economy
+      ? {
+          ...(other.economy || base.economy!),
+          ...(base.economy || {}),
+          ...(mergedContracts ? { contracts: mergedContracts } : {}),
+          ...(mergedWavs ? { studioWavFiles: mergedWavs } : {}),
+        }
+      : undefined,
   };
 }
 
@@ -8598,10 +9176,13 @@ export async function compressAvatarSourceTo128(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
-    // Center-crop square to preserve face proportion cleanly
+    // Face-safe upper-weighted square crop: keeps full head, forehead, eyes, and subtle headroom intact
     const cropSide = Math.min(srcW, srcH);
     const sx = Math.max(0, Math.floor((srcW - cropSide) / 2));
-    const sy = Math.max(0, Math.floor((srcH - cropSide) / 3)); // slightly bias upper-center for portraits
+    const sy =
+      srcH > srcW
+        ? Math.max(0, Math.floor((srcH - cropSide) * 0.14))
+        : Math.max(0, Math.floor((srcH - cropSide) / 2));
     ctx.drawImage(img, sx, sy, cropSide, cropSide, 0, 0, targetSize, targetSize);
 
     let webpUrl = '';

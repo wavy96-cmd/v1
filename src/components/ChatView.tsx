@@ -159,6 +159,7 @@ import {
   getContractPartnerTypeLabel,
   syncContractsAndBrandStockWithStory,
 } from '../utils/showbizContracts';
+import { syncShowbizPhoneWithStoryClockAndState } from '../utils/showbizSyncEngine';
 import { formatUsd } from '../utils/showbizEconomy';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
@@ -429,6 +430,7 @@ function resolveScenePresentCharacters(params: {
 
 interface ChatViewProps {
   appState: ArkState;
+  isHydrated?: boolean;
   turns: Turn[];
   currentPage: number;
   streamEnabled: boolean;
@@ -576,6 +578,10 @@ interface ChatViewProps {
     updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
   ) => void;
   onUpdateShowbizPhoneAiConfig?: (nextConfig: ShowbizPhoneApiConfig) => void;
+  onApplyRootState?: (
+    updater: (prev: ArkState) => ArkState,
+    reason?: string,
+  ) => void;
 }
 
 const TurnAttachedImageItem = memo(function TurnAttachedImageItem({
@@ -702,7 +708,7 @@ const TurnAttachedImageItem = memo(function TurnAttachedImageItem({
             alt={label}
             decoding="async"
             referrerPolicy="no-referrer"
-            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+            className="h-full w-full object-cover object-[50%_18%] transition-transform duration-200 group-hover:scale-[1.03]"
           />
         </button>
       ) : (
@@ -743,6 +749,7 @@ const TurnAttachedImageItem = memo(function TurnAttachedImageItem({
 
 export const ChatView = memo(function ChatView({
   appState,
+  isHydrated = true,
   turns,
   currentPage,
   streamEnabled,
@@ -844,6 +851,7 @@ export const ChatView = memo(function ChatView({
   onDismissBackupReminder,
   onUpdateShowbizPhone,
   onUpdateShowbizPhoneAiConfig,
+  onApplyRootState,
 }: ChatViewProps) {
   const [showChatImageOptions, setShowChatImageOptions] = useState(false);
   const draftScopeKey = appState.activeStoryCompanionId || 'main';
@@ -1514,8 +1522,9 @@ export const ChatView = memo(function ChatView({
     };
   }, []);
 
-  // Background non-blocking story -> contract offer watcher (paused while streaming or when phone is open)
+  // Background non-blocking story -> contract offer watcher (paused while streaming, hydrating, or when phone is open)
   useEffect(() => {
+    if (!isHydrated) return;
     if (isGenerating || Boolean(streamingText)) return;
     if (activeUtility === 'showbiz_phone') return;
     if (!onUpdateShowbizPhone) return;
@@ -1599,6 +1608,7 @@ export const ChatView = memo(function ChatView({
       win.clearTimeout(timer);
     };
   }, [
+    isHydrated,
     isGenerating,
     streamingText,
     activeUtility,
@@ -1688,6 +1698,7 @@ export const ChatView = memo(function ChatView({
   const lastTwoWayAvatarSyncSigRef = useRef<string>('');
 
   useEffect(() => {
+    if (!isHydrated) return;
     if (isGenerating || Boolean(streamingText)) return;
     const curState = chatAppStateRef.current;
     const curBank = curState.portraitBank;
@@ -1758,6 +1769,7 @@ export const ChatView = memo(function ChatView({
       window.clearTimeout(timer);
     };
   }, [
+    isHydrated,
     isGenerating,
     streamingText,
     activeUtility,
@@ -1908,7 +1920,11 @@ export const ChatView = memo(function ChatView({
     ): { prevLabel: string; nextLabel: string } | null => {
       const safeDelta = Math.max(15, Math.round(deltaMinutes || 0));
       const baseClock = normalizeStoryClock(memoryConfig.storyClock);
-      const nextClock = addMinutesToClock(baseClock, safeDelta);
+      const nextClock = {
+        ...addMinutesToClock(baseClock, safeDelta),
+        lastDeltaMinutes: safeDelta,
+        lastReason: reason || 'Hoàn thành lịch trình Showbiz',
+      };
       const prevLabel = formatStoryClock(baseClock).shortDateTime;
       const nextLabel = formatStoryClock(nextClock).shortDateTime;
       onUpdateMemory((prev) => {
@@ -1923,9 +1939,26 @@ export const ChatView = memo(function ChatView({
           },
         };
       });
+      if (onUpdateShowbizPhone) {
+        onUpdateShowbizPhone((prevPhone) => {
+          const curState = chatAppStateRef.current;
+          const nextStateForSync: ArkState = {
+            ...curState,
+            memory: {
+              ...curState.memory,
+              storyClock: nextClock,
+            },
+          };
+          const synced = syncShowbizPhoneWithStoryClockAndState(
+            nextStateForSync,
+            prevPhone,
+          );
+          return synced.changed ? synced.nextPhone : prevPhone;
+        });
+      }
       return { prevLabel, nextLabel };
     },
-    [memoryConfig.storyClock, onUpdateMemory],
+    [memoryConfig.storyClock, onUpdateMemory, onUpdateShowbizPhone],
   );
 
   const isUtilityScreenOpen = activeUtility !== 'none';
@@ -2996,6 +3029,7 @@ export const ChatView = memo(function ChatView({
             onClearRequestedTab={handleClearPhoneRequestedTab}
             onUpdatePhone={handlePhonePanelUpdate}
             onUpdatePhoneAiConfig={handlePhonePanelUpdateAiConfig}
+            onApplyRootState={onApplyRootState}
             onUpdateMemory={onUpdateMemory}
             onAdvanceStoryClock={handleAdvanceStoryClock}
             onBridgeToStory={handleBridgeShowbizToStory}
@@ -6012,7 +6046,7 @@ export const ChatView = memo(function ChatView({
                         src={img.dataUrl}
                         alt={img.name || `Ảnh đính kèm ${idx + 1}`}
                         referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover transition-transform duration-150 group-hover:scale-105"
+                        className="h-full w-full object-cover object-[50%_18%] transition-transform duration-150 group-hover:scale-105"
                       />
                     </button>
                     {(pendingImages.length > 1 || img.compressedBytes) && (
@@ -6282,7 +6316,7 @@ export const ChatView = memo(function ChatView({
                         src={quickCharacterInfo.portrait.imageData}
                         alt={quickCharacterInfo.displayName}
                         keyHint={quickCharacterInfo.portrait.id}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-cover object-[50%_18%]"
                         compactError
                       />
                       <span className="pointer-events-none absolute bottom-1 right-1 rounded-md bg-black/65 p-0.5 text-slate-100 backdrop-blur-sm">

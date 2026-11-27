@@ -57,6 +57,7 @@ import {
   getStoryBoundCompanionFromState,
   sanitizeShowbizPhoneApiConfig,
 } from './storage';
+import { getStoryClockStamp } from './storyClock';
 
 export interface ShowbizPhoneRuntimeSummary {
   effectiveProxyUrl: string;
@@ -1941,74 +1942,28 @@ export function resolveShowbizContactStoryCondition(
     (cs) => mcKey && normalizeCharacterKey(cs.name) === mcKey,
   );
 
-  // Kiểm tra ưu tiên cao nhất trong 2–3 trang truyện gần nhất & trạng thái vị trí xem NPC có ĐANG ĐI CÙNG / Ở CẠNH Main không
-  const latestThreeTurns = (state.turns || []).slice(-3);
-  let companionEvidence = '';
-  let separatedInLatestTurn = false;
-  for (let i = latestThreeTurns.length - 1; i >= 0; i--) {
-    const t = latestThreeTurns[i];
-    const combinedTurn = [
-      t?.user || '',
-      stripStoryPlanningAndMeta(t?.assistant || ''),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    const hits = extractSentencesMentioningName(combinedTurn, name);
-    if (hits.length === 0) continue;
-    const hitChunk = hits.slice(-4).join(' ');
-    if (i === latestThreeTurns.length - 1 && SHOWBIZ_STORY_SEPARATED_FROM_MC_RE.test(hitChunk)) {
-      separatedInLatestTurn = true;
-      break;
-    }
-    const mentionsMcOrFirstPerson =
-      (mcNameRaw && textMentionsCharacterName(hitChunk, mcNameRaw)) ||
-      /\b(tôi|anh|em|cậu|hai\s*người|chúng\s*ta|bên\s*cạnh|cùng\s*nhau|chung\s*xe)\b/i.test(
-        hitChunk,
-      );
-    if (
-      SHOWBIZ_STORY_WITH_MC_CUE_RE.test(hitChunk) &&
-      mentionsMcOrFirstPerson &&
-      !SHOWBIZ_STORY_SEPARATED_FROM_MC_RE.test(hitChunk)
-    ) {
-      companionEvidence = hitChunk.slice(0, 180);
-      break;
-    }
+  // Kiểm chứng chặt 2 tầng (vị trí hiện tại + lịch sử gặp gỡ/quen biết) để KHÔNG nhận nhầm "ở ngay cạnh" từ city-level hay lượt cũ
+  const proxAndFam = resolveShowbizContactFamiliarityAndProximity(contact, state);
+
+  if (
+    proxAndFam.proximity === 'same_scene' &&
+    !SHOWBIZ_STORY_CRITICAL_MEDICAL_RE.test(proxAndFam.evidence) &&
+    !SHOWBIZ_STORY_CRITICAL_MEDICAL_RE.test(stateBlob) &&
+    !SHOWBIZ_STORY_UNREACHABLE_RE.test(stateBlob)
+  ) {
+    return {
+      kind: 'with_mc',
+      badgeLabel: 'Đang ở cùng cảnh với bạn',
+      detail: 'Đang có mặt cùng địa điểm cụ thể với bạn ở lượt truyện hiện tại',
+      cannotReplyDirectly: false,
+      delayedReply: false,
+      allowProxyReply: false,
+      evidenceSnippet: proxAndFam.evidence || (matchedCharState?.location ? `Cùng địa điểm: ${matchedCharState.location}` : ''),
+    };
   }
 
-  // Kiểm tra thêm characterStates: cùng địa điểm cụ thể với Main hoặc trạng thái ghi rõ đang đi cùng Main
-  if (!companionEvidence && !separatedInLatestTurn && matchedCharState) {
-    const npcLoc = String(matchedCharState.location || '').trim().toLowerCase();
-    const mcLoc = String(mcCharState?.location || '').trim().toLowerCase();
-    const sameSpecificLocation =
-      npcLoc.length >= 4 &&
-      mcLoc.length >= 4 &&
-      (npcLoc === mcLoc || npcLoc.includes(mcLoc) || mcLoc.includes(npcLoc));
-    const stateExplicitWithMc =
-      SHOWBIZ_STORY_WITH_MC_CUE_RE.test(stateBlob) &&
-      !SHOWBIZ_STORY_SEPARATED_FROM_MC_RE.test(stateBlob);
-    if (
-      (sameSpecificLocation || stateExplicitWithMc) &&
-      !SHOWBIZ_STORY_CRITICAL_MEDICAL_RE.test(stateBlob) &&
-      !SHOWBIZ_STORY_UNREACHABLE_RE.test(stateBlob)
-    ) {
-      companionEvidence = stateBlob.slice(0, 180) || `Cùng địa điểm: ${matchedCharState.location}`;
-    }
-  }
-
-  if (companionEvidence && !separatedInLatestTurn) {
-    // Vẫn tôn trọng nếu NPC vừa rơi vào tình trạng cấp cứu/bất tỉnh ngay trong đoạn đó
-    if (!SHOWBIZ_STORY_CRITICAL_MEDICAL_RE.test(companionEvidence)) {
-      return {
-        kind: 'with_mc',
-        badgeLabel: 'Đang đi cùng bạn',
-        detail: 'Đang đồng hành cùng bạn trong mạch truyện hiện tại',
-        cannotReplyDirectly: false,
-        delayedReply: false,
-        allowProxyReply: false,
-        evidenceSnippet: companionEvidence,
-      };
-    }
-  }
+  // Giữ biến mcCharState được dùng cho ngữ cảnh mở rộng
+  void mcCharState;
 
   // Thu thập theo thứ tự mới nhất -> cũ hơn để tôn trọng hồi phục / xuất viện / kết thúc lịch quay
   const recentEvidenceSources: Array<{ text: string; priority: number }> = [];
@@ -2165,6 +2120,303 @@ export function resolveShowbizContactStoryCondition(
   }
 
   return normalResult;
+}
+
+export type ShowbizContactFamiliarityLevel =
+  | 'never_met'
+  | 'acquainted'
+  | 'met_familiar';
+
+export type ShowbizContactProximityLevel =
+  | 'same_scene'
+  | 'same_city_different_place'
+  | 'different_location'
+  | 'unknown';
+
+export interface ShowbizContactFamiliarityAndProximity {
+  familiarity: ShowbizContactFamiliarityLevel;
+  familiarityLabel: string;
+  proximity: ShowbizContactProximityLevel;
+  proximityLabel: string;
+  mcLocation: string;
+  npcLocation: string;
+  evidence: string;
+  promptDirective: string;
+}
+
+const BROAD_GEO_ONLY_LOCATION_RE =
+  /^(?:seoul|busan|incheon|gangnam|hongdae|itaewon|los\s*angeles|la|hollywood|beverly\s*hills|new\s*york|nyc|manhattan|brooklyn|california|london|paris|tokyo|shibuya|osaka|singapore|bangkok|hà\s*nội|ha\s*noi|hanoi|tp\.?\s*hcm|sài\s*gòn|sai\s*gon|đà\s*nẵng|việt\s*nam|vietnam|hàn\s*quốc|korea|south\s*korea|mỹ|hoa\s*kỳ|usa|us|united\s*states|anh|uk|pháp|france|nhật\s*bản|japan|châu\s*âu|europe|quốc\s*tế|global)$/i;
+
+const SPECIFIC_VENUE_HINT_RE =
+  /(phòng|studio|căn\s*hộ|biệt\s*thự|nhà\s*riêng|khách\s*sạn|hotel|quán|café|cafe|cà\s*phê|nhà\s*hàng|restaurant|bar|lounge|hậu\s*trường|backstage|sân\s*khấu|stage|trường\s*quay|set\s*quay|văn\s*phòng|công\s*ty|trụ\s*sở|sân\s*bay|airport|bệnh\s*viện|xe\s*hơi|trong\s*xe|van|limo|booth|phòng\s*thu|phòng\s*tập|phòng\s*họp|sảnh|thảm\s*đỏ|gala|showroom|boutique|tầng\s*\d)/i;
+
+const STRONG_FAMILIAR_RELATION_RE =
+  /(bạn\s*thân|người\s*yêu|bạn\s*gái|bạn\s*trai|vợ|chồng|hôn\s*thê|gia\s*đình|anh\s*trai|chị\s*gái|em\s*trai|em\s*gái|bố|mẹ|quản\s*lý|manager|trợ\s*lý|đồng\s*nghiệp\s*thân|cộng\s*sự|đối\s*tác\s*thân|đã\s*gặp\s*trực\s*tiếp|từng\s*làm\s*việc\s*cùng|bạn\s*bè|thân\s*thiết|bạn\s*cùng\s*nhóm|thành\s*viên\s*cùng)/i;
+
+const ACQUAINTED_RELATION_RE =
+  /(quen\s*sơ|đã\s*biết\s*qua|từng\s*chào\s*hỏi|từng\s*nhắn|nghe\s*danh|đồng\s*nghiệp|trong\s*ngành|biết\s*mặt|từng\s*gặp\s*qua|đối\s*tác|hợp\s*tác)/i;
+
+const NEVER_MET_RELATION_RE =
+  /(chưa\s*từng\s*gặp|chưa\s*quen|người\s*lạ|không\s*quen|chưa\s*tiếp\s*xúc|siêu\s*sao\s*bxh|nghệ\s*sĩ\s*bxh|chỉ\s*biết\s*trên\s*mạng)/i;
+
+function isBroadGeoOnlyLocation(loc: string): boolean {
+  const clean = loc.trim().replace(/[.,;:]+$/g, '').trim();
+  if (!clean) return true;
+  if (SPECIFIC_VENUE_HINT_RE.test(clean)) return false;
+  if (BROAD_GEO_ONLY_LOCATION_RE.test(clean)) return true;
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  return tokens.length <= 2 && clean.length <= 16;
+}
+
+function extractCityToken(loc: string): string {
+  const low = loc.toLowerCase();
+  const cities = [
+    'seoul', 'busan', 'los angeles', 'hollywood', 'new york', 'nyc',
+    'london', 'paris', 'tokyo', 'osaka', 'hà nội', 'hanoi', 'sài gòn', 'tp.hcm', 'tp hcm',
+  ];
+  for (const c of cities) {
+    if (low.includes(c)) return c;
+  }
+  return '';
+}
+
+/**
+ * Kiểm chứng chặt chẽ 2 điều kiện trước khi NPC nhắn DM hoặc cắt cảnh POV:
+ * 1) Vị trí / Khoảng cách hiện tại (chỉ tính 'same_scene' khi CẢ HAI ở đúng cùng địa điểm cụ thể ở lượt hiện tại; KHÔNG tính trùng tên thành phố hay lượt cũ).
+ * 2) Mức độ quen biết / lịch sử gặp gỡ ('never_met' | 'acquainted' | 'met_familiar').
+ */
+export function resolveShowbizContactFamiliarityAndProximity(
+  contact: Pick<ShowbizPhoneContact, 'name' | 'relation' | 'role'> &
+    Partial<Pick<ShowbizPhoneContact, 'id' | 'contactChannel' | 'memoryNotes'>>,
+  state: ArkState,
+): ShowbizContactFamiliarityAndProximity {
+  const name = (contact.name || '').trim();
+  const contactKey = normalizeCharacterKey(name);
+  const mc = getShowbizMcProfile(state);
+  const mcNameRaw = String(state.player?.name || mc.realName || mc.name || '').trim();
+  const mcKey = normalizeCharacterKey(mcNameRaw);
+
+  const charStates = state.memory?.characterStates || [];
+  const matchedCharState = charStates.find(
+    (cs) => normalizeCharacterKey(cs.name) === contactKey,
+  );
+  const mcCharState = charStates.find(
+    (cs) => mcKey && normalizeCharacterKey(cs.name) === mcKey,
+  );
+
+  const npcLocation = String(matchedCharState?.location || '').trim();
+  const mcLocation = String(mcCharState?.location || '').trim();
+
+  // --- 1. XÁC ĐỊNH MỨC ĐỘ QUEN BIẾT / LỊCH SỬ GẶP GỠ ---
+  const activeComp =
+    (state.companions || []).find(
+      (c) => c.id === (state.activeStoryCompanionId || state.activeCompanionId),
+    ) || (state.companions || [])[0];
+  const compNpc = (activeComp?.npcs || []).find(
+    (n) => normalizeCharacterKey(n.name) === contactKey,
+  );
+  const portraitRel = (state.portraitBank?.portraits || []).find(
+    (p) => normalizeCharacterKey(p.name) === contactKey,
+  )?.relationships;
+
+  const relationBlob = [
+    contact.relation || '',
+    compNpc?.relationships || '',
+    portraitRel || '',
+    ...(contact.memoryNotes || []),
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const turns = state.turns || [];
+  let storyMentionTurns = 0;
+  let storyDirectMeetingTurns = 0;
+  for (const t of turns) {
+    const body = `${t?.user || ''}\n${stripStoryPlanningAndMeta(t?.assistant || '')}`;
+    const hits = extractSentencesMentioningName(body, name);
+    if (hits.length === 0) continue;
+    storyMentionTurns += 1;
+    const chunk = hits.join(' ');
+    const hasMcInSameSentence =
+      (mcNameRaw && textMentionsCharacterName(chunk, mcNameRaw)) ||
+      /\b(nói\s*chuyện|trò\s*chuyện|bắt\s*tay|gặp\s*mặt|nhìn\s*nhau|đối\s*diện|cười\s*với|quay\s*sang|ngồi\s*cạnh|đi\s*cùng)\b/i.test(
+        chunk,
+      );
+    if (hasMcInSameSentence) {
+      storyDirectMeetingTurns += 1;
+    }
+  }
+
+  const resolvedContactId =
+    contact.id ||
+    (state.showbizPhone?.contacts || []).find(
+      (c) => normalizeCharacterKey(c.name) === contactKey,
+    )?.id ||
+    '';
+  const dmList: ShowbizPhoneMessage[] = resolvedContactId
+    ? (state.showbizPhone?.dmThreads || {})[resolvedContactId] || []
+    : [];
+  const npcRealReplies = dmList.filter((m) => !m.isMc && !m.isSystemNotice).length;
+
+  const relevantMemories = (state.memory?.entries || []).filter((m) => {
+    const entityHit = (m.entities || []).some(
+      (e) => normalizeCharacterKey(e) === contactKey,
+    );
+    return entityHit || textMentionsCharacterName(`${m.title || ''} ${m.content || ''}`, name);
+  });
+
+  const hasSignedContractWithNpc = (state.showbizPhone?.economy?.contracts || []).some(
+    (c) =>
+      (c.status === 'active' || c.status === 'completed') &&
+      normalizeCharacterKey(c.partnerName) === contactKey,
+  );
+
+  let familiarity: ShowbizContactFamiliarityLevel = 'never_met';
+  if (
+    !NEVER_MET_RELATION_RE.test(relationBlob) &&
+    (STRONG_FAMILIAR_RELATION_RE.test(relationBlob) ||
+      storyDirectMeetingTurns >= 2 ||
+      hasSignedContractWithNpc ||
+      (npcRealReplies >= 3 && storyMentionTurns >= 1) ||
+      relevantMemories.length >= 2)
+  ) {
+    familiarity = 'met_familiar';
+  } else if (
+    !NEVER_MET_RELATION_RE.test(relationBlob) &&
+    (ACQUAINTED_RELATION_RE.test(relationBlob) ||
+      storyDirectMeetingTurns >= 1 ||
+      npcRealReplies >= 1 ||
+      relevantMemories.length >= 1)
+  ) {
+    familiarity = 'acquainted';
+  } else {
+    familiarity = 'never_met';
+  }
+
+  // --- 2. XÁC ĐỊNH VỊ TRÍ / KHOẢNG CÁCH Ở LƯỢT HIỆN TẠI (CHỈ XÉT LƯỢT MỚI NHẤT + ĐỊA ĐIỂM CỤ THỂ) ---
+  let proximity: ShowbizContactProximityLevel = 'unknown';
+  let evidence = '';
+
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  let separatedInLatestTurn = false;
+  let coPresentInLatestTurn = false;
+
+  if (latestTurn && name) {
+    const latestCombined = [
+      latestTurn.user || '',
+      stripStoryPlanningAndMeta(latestTurn.assistant || ''),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const latestHits = extractSentencesMentioningName(latestCombined, name);
+    if (latestHits.length > 0) {
+      const latestChunk = latestHits.slice(-4).join(' ');
+      if (SHOWBIZ_STORY_SEPARATED_FROM_MC_RE.test(latestChunk)) {
+        separatedInLatestTurn = true;
+      } else {
+        const mentionsMcOrDirectAction =
+          (mcNameRaw && textMentionsCharacterName(latestChunk, mcNameRaw)) ||
+          /\b(hai\s*người|chúng\s*ta|bên\s*cạnh|ngồi\s*cạnh|đứng\s*cạnh|đối\s*diện|chung\s*phòng|chung\s*xe|cùng\s*nhau)\b/i.test(
+            latestChunk,
+          );
+        if (SHOWBIZ_STORY_WITH_MC_CUE_RE.test(latestChunk) && mentionsMcOrDirectAction) {
+          coPresentInLatestTurn = true;
+          evidence = latestChunk.slice(0, 180);
+        }
+      }
+    }
+  }
+
+  if (coPresentInLatestTurn && !separatedInLatestTurn) {
+    proximity = 'same_scene';
+    if (familiarity === 'never_met') {
+      familiarity = 'acquainted';
+    }
+  } else if (!separatedInLatestTurn && npcLocation && mcLocation) {
+    const nLow = npcLocation.toLowerCase();
+    const mLow = mcLocation.toLowerCase();
+    const bothSpecific =
+      !isBroadGeoOnlyLocation(npcLocation) && !isBroadGeoOnlyLocation(mcLocation);
+    const exactSpecificMatch =
+      bothSpecific &&
+      (nLow === mLow ||
+        (nLow.length >= 10 && mLow.includes(nLow)) ||
+        (mLow.length >= 10 && nLow.includes(mLow)));
+
+    if (exactSpecificMatch && familiarity !== 'never_met') {
+      proximity = 'same_scene';
+      evidence = `Cùng địa điểm cụ thể: ${npcLocation}`;
+    } else {
+      const npcCity = extractCityToken(npcLocation);
+      const mcCity = extractCityToken(mcLocation);
+      if (npcCity && mcCity && npcCity === mcCity) {
+        proximity = 'same_city_different_place';
+        evidence = `Cùng thành phố (${mcCity}) nhưng khác địa điểm: Main ở "${mcLocation}", ${name} ở "${npcLocation}".`;
+      } else {
+        proximity = 'different_location';
+        evidence = `Khác nơi: Main ở "${mcLocation}", ${name} ở "${npcLocation}".`;
+      }
+    }
+  } else if (npcLocation || mcLocation) {
+    proximity = 'different_location';
+    evidence = npcLocation
+      ? `${name} đang ở "${npcLocation}" (không có bằng chứng đang ở cạnh Main).`
+      : `Main đang ở "${mcLocation}" (chưa có bằng chứng ${name} đang ở cùng địa điểm).`;
+  } else {
+    proximity = 'unknown';
+  }
+
+  const familiarityLabel =
+    familiarity === 'never_met'
+      ? 'Chưa từng gặp / Chưa quen biết'
+      : familiarity === 'acquainted'
+        ? 'Đã biết qua / Chưa thân'
+        : 'Đã gặp & Quen biết';
+
+  const proximityLabel =
+    proximity === 'same_scene'
+      ? 'Đang ở cùng địa điểm cụ thể với Main'
+      : proximity === 'same_city_different_place'
+        ? 'Cùng thành phố nhưng KHÁC địa điểm (KHÔNG ở gần nhau)'
+        : proximity === 'different_location'
+          ? 'KHÔNG ở cùng nơi / Đang ở xa nhau'
+          : 'KHÔNG ở cùng cảnh (đang liên lạc từ xa qua điện thoại)';
+
+  const directiveParts: string[] = [];
+  if (proximity === 'same_scene') {
+    directiveParts.push(
+      `VỊ TRÍ HIỆN TẠI: "${name}" thực sự đang ở cùng địa điểm cụ thể với "${mc.name}" ở cảnh mới nhất (${evidence || npcLocation || 'cùng không gian'}).`,
+    );
+  } else {
+    directiveParts.push(
+      `VỊ TRÍ HIỆN TẠI: "${name}" KHÔNG ở cạnh hay ở cùng phòng/cùng địa điểm với "${mc.name}" (${proximityLabel}${evidence ? ` — ${evidence}` : ''}). TUYỆT ĐỐI CẤM viết như thể hai người đang ngồi cạnh nhau, ở chung phòng, nhìn thấy nhau trực tiếp hay vừa đi chung với nhau!`,
+    );
+  }
+
+  if (familiarity === 'never_met') {
+    directiveParts.push(
+      `MỨC ĐỘ QUEN BIẾT: CHƯA TỪNG GẶP MẶT / CHƯA QUEN BIẾT. Trong cốt truyện đến hiện tại, "${name}" và "${mc.name}" CHƯA gặp nhau trực tiếp và CHƯA thân thiết. BẮT BUỘC giữ khoảng cách tự nhiên của người chưa quen / người nổi tiếng nhận tin nhắn lạ từ xa (lịch sự, ngắn gọn, hơi ngạc nhiên hoặc dè chừng chuyên nghiệp — CẤM tỏ ra thân mật như bạn cũ hay bịa ra kỷ niệm từng gặp nhau!).`,
+    );
+  } else if (familiarity === 'acquainted') {
+    directiveParts.push(
+      `MỨC ĐỘ QUEN BIẾT: ĐÃ BIẾT QUA / CHƯA THÂN. Hai người mới biết sơ qua (qua mạng, ngành giải trí hoặc ít lần tương tác), hãy giữ giọng điệu xã giao tự nhiên, tôn trọng ranh giới, KHÔNG tự nhận là thân thiết quá mức.`,
+    );
+  } else {
+    directiveParts.push(
+      `MỨC ĐỘ QUEN BIẾT: ĐÃ GẶP / QUEN BIẾT (${contact.relation || 'đã tương tác trực tiếp trong mạch truyện'}). Phản hồi tự nhiên đúng mức độ thân thiết thực tế trong save.`,
+    );
+  }
+
+  return {
+    familiarity,
+    familiarityLabel,
+    proximity,
+    proximityLabel,
+    mcLocation,
+    npcLocation,
+    evidence,
+    promptDirective: directiveParts.join('\n'),
+  };
 }
 
 export interface ShowbizContactOnlineStatus {
@@ -4217,9 +4469,14 @@ export async function sendShowbizDmWithAi(
         ? `- NGÔN NGỮ DM SONG NGỮ: Người chơi đang nhắn bằng tiếng Anh — hãy hiểu chính xác và trả lời hoàn toàn tự nhiên (có thể đáp lại bằng tiếng Anh tự nhiên hoặc tiếng Việt pha tiếng Anh đúng tính cách "${contact.name}").`
         : `- NGÔN NGỮ DM: Người chơi đang nhắn bằng tiếng Việt — hãy phản hồi tự nhiên, mượt mà bằng tiếng Việt đúng tính cách "${contact.name}" (có thể pha chút tiếng Anh chuyên ngành showbiz/âm nhạc nếu hợp nhân vật).`;
 
+    const familiarityAndProximity = resolveShowbizContactFamiliarityAndProximity(
+      contact,
+      state,
+    );
+
     const conditionRuleBlock =
       storyCondition.kind === 'with_mc'
-        ? `- BỐI CẢNH ĐỒNG HÀNH TRỰC TIẾP: Hiện tại "${contact.name}" đang ĐI CÙNG / Ở NGAY CẠNH "${mc.name}" trong mạch truyện chính (${storyCondition.evidenceSnippet || 'đang ở cùng một không gian'}). BẮT BUỘC chọn "replyMode": "normal" (phản hồi tức thì, TUYỆT ĐỐI KHÔNG nói đang bận quay/lịch trình ở nơi khác!) và thể hiện rõ nhận thức rằng hai người đang ở ngay bên nhau (ví dụ trêu sao ngồi cạnh nhau mà lại nhắn tin, nhắn thầm chuyện riêng giữa đám đông, gửi ảnh/link nhanh cho nhau...).`
+        ? `- BỐI CẢNH ĐỒNG HÀNH TRỰC TIẾP: Hiện tại "${contact.name}" đang ĐI CÙNG / Ở NGAY CẠNH "${mc.name}" trong lượt truyện mới nhất (${storyCondition.evidenceSnippet || 'đang ở cùng một không gian cụ thể'}). BẮT BUỘC chọn "replyMode": "normal" (phản hồi tức thì, TUYỆT ĐỐI KHÔNG nói đang bận quay/lịch trình ở nơi khác!) và thể hiện rõ nhận thức rằng hai người đang ở ngay bên nhau.`
         : storyCondition.kind === 'hospitalized_or_injured' &&
             storyCondition.cannotReplyDirectly
           ? `- CẢNH BÁO TÌNH TRẠNG THỰC TẾ CẤP BÁCH CỦA "${contact.name}": ${storyCondition.detail}. TUYỆT ĐỐI KHÔNG để "${contact.name}" tự cầm máy trả lời bình thường như đang khỏe mạnh rảnh rỗi! BẮT BUỘC chọn 1 trong 2 phương án hợp logic nhất: (a) "replyMode": "no_reply" (tin nhắn đã gửi nhưng chưa xem/không thể trả lời vì đang cấp cứu/hôn mê/chấn thương nặng) HOẶC (b) "replyMode": "proxy_reply" (quản lý, trợ lý, người nhà hoặc nhân viên y tế hợp bối cảnh cầm máy nhắn ngắn gọn báo tình hình thay).`
@@ -4241,6 +4498,8 @@ export async function sendShowbizDmWithAi(
         ? `- Chủ máy đang dùng tên hiển thị MXH/nghệ danh "${mc.name}" (${mc.handle}); hãy gọi theo "${mc.name}" và KHÔNG tự ý để lộ tên thật "${mc.realName}" hay tag mặc định "${mc.defaultHandle}" trên khung chat.`
         : '',
       `- Chỉ dùng đúng mối quan hệ, ký ức (kể cả ký ức DM/Chat nhóm đã lưu) và ngữ cảnh thực tế giữa "${contact.name}" và "${mc.name}".`,
+      '- KIỂM CHỨNG VỊ TRÍ & MỨC ĐỘ QUEN BIẾT THỰC TẾ (TUYỆT ĐỐI KHÔNG ĐƯỢC VI PHẠM):',
+      familiarityAndProximity.promptDirective,
       languageRuleBlock,
       '- ĐỒNG BỘ TUYỆT ĐỐI VỚI TÌNH TRẠNG THỰC TẾ TRONG TRUYỆN:',
       conditionRuleBlock,
@@ -4257,6 +4516,8 @@ export async function sendShowbizDmWithAi(
       `\nThông tin nhanh cuộc trò chuyện riêng (DM):`,
       `- Chủ điện thoại / Người gửi: ${mc.name} (${mc.handle})${mc.role ? ` · ${mc.role}` : ''}`,
       `- Đối phương nhận tin: ${contact.name}${contact.role ? ` (${contact.role})` : ''}`,
+      `- Vị trí / Khoảng cách hiện tại: ${familiarityAndProximity.proximityLabel}`,
+      `- Mức độ quen biết thực tế: ${familiarityAndProximity.familiarityLabel}`,
       storyCondition.kind !== 'normal'
         ? `- TÌNH TRẠNG HIỆN TẠI TRONG TRUYỆN CỦA ${contact.name}: [${storyCondition.badgeLabel}] ${storyCondition.detail}`
         : '',
@@ -4264,7 +4525,7 @@ export async function sendShowbizDmWithAi(
         ? `\nLịch sử tin nhắn trước đó giữa ${mc.name} và ${contact.name}:\n${recentMsgs}`
         : '',
       `\nTin nhắn mới nhất từ ${mc.name} (${mc.handle}): ${trimmedUserMessage}`,
-      `\nHãy phản hồi tự nhiên, giữ đúng ngôn ngữ phù hợp và xuất duy nhất JSON hợp lệ:`,
+      `\nHãy phản hồi tự nhiên, tuân thủ tuyệt đối vị trí & mức độ quen biết thực tế ở trên, và xuất duy nhất JSON hợp lệ:`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -5005,6 +5266,14 @@ export async function generateShowbizNpcPostsWithAi(
       sharedByMc: false,
       comments,
       createdAt: now - i * 90000,
+      ...(() => {
+        const st = getStoryClockStamp(state.memory?.storyClock);
+        return {
+          storyClockMinutes: Math.max(0, st.clockMinutes - i * 25),
+          storyDateLabel: st.dateLabel,
+          storyDayKey: st.dayKey,
+        };
+      })(),
     });
   }
 
@@ -6272,12 +6541,15 @@ export function applyShowbizIncomingBatchToPhone(
       nextContacts.unshift(targetContact);
     }
 
+    const incomingStamp = getStoryClockStamp(state.memory?.storyClock);
     const incomingMsg: ShowbizPhoneMessage = {
       id: `dm_in_${msgTs}_${idx}`,
       senderId: targetContact.id,
       senderName: targetContact.name,
       text: item.text,
       createdAt: msgTs,
+      storyClockMinutes: incomingStamp.clockMinutes,
+      storyDateLabel: incomingStamp.dateLabel,
       isMc: false,
       incomingSource: item.source,
     };
@@ -6317,6 +6589,7 @@ export function applyShowbizIncomingBatchToPhone(
     }
 
     const baseTs = now + 2000 + gIdx * 1000;
+    const incomingGrpStamp = getStoryClockStamp(state.memory?.storyClock);
     const newMsgs: ShowbizPhoneMessage[] = gItem.messages.map((m, mIdx) => {
       const matchedMember =
         (m.senderId && nextContacts.find((c) => c.id === m.senderId)) ||
@@ -6329,6 +6602,8 @@ export function applyShowbizIncomingBatchToPhone(
         senderName: matchedMember?.name || m.senderName,
         text: m.text,
         createdAt: baseTs + mIdx * 450,
+        storyClockMinutes: incomingGrpStamp.clockMinutes,
+        storyDateLabel: incomingGrpStamp.dateLabel,
         isMc: false,
         incomingSource: gItem.source,
       };

@@ -2233,6 +2233,12 @@ export function createShowbizStudioWavFile(
     masterStatus?: 'unmastered' | 'mastered';
     arrangementStatus?: 'draft' | 'arranged';
     arrangementNote?: string;
+    coverAvatarData?: string;
+    coverThumbData?: string;
+    coverDescription?: string;
+    featuringArtist?: string;
+    featuringRole?: string;
+    linkedContractId?: string;
     bridgedToStory?: boolean;
   },
 ): { ok: true; wavFile: ShowbizStudioWavFile; nextEconomy: ShowbizEconomyState } | { ok: false; error: string } {
@@ -2257,7 +2263,7 @@ export function createShowbizStudioWavFile(
     title,
     fileName: buildSafeWavFileName(title),
     genre: input.genre.trim().slice(0, 48) || 'Pop / R&B',
-    lyrics: input.lyrics.trim().slice(0, 8000),
+    lyrics: input.lyrics.trim().slice(0, 24000),
     ...(input.lyricBarPresetId ? { lyricBarPresetId: input.lyricBarPresetId } : {}),
     ...(input.lyricBarFocusText?.trim()
       ? { lyricBarFocusText: input.lyricBarFocusText.trim().slice(0, 600) }
@@ -2278,6 +2284,24 @@ export function createShowbizStudioWavFile(
     studioNameSnapshot: metrics.studioName,
     studioValueAtRecordUsd: metrics.studioValueUsd,
     equippedGearNames: metrics.equippedItems.map((g) => g.name).slice(0, 8),
+    ...(input.coverAvatarData?.trim()
+      ? { coverAvatarData: input.coverAvatarData.trim() }
+      : {}),
+    ...(input.coverThumbData?.trim()
+      ? { coverThumbData: input.coverThumbData.trim() }
+      : {}),
+    ...(input.coverDescription?.trim()
+      ? { coverDescription: input.coverDescription.trim().slice(0, 420) }
+      : {}),
+    ...(input.featuringArtist?.trim()
+      ? { featuringArtist: input.featuringArtist.trim().slice(0, 80) }
+      : {}),
+    ...(input.featuringRole?.trim()
+      ? { featuringRole: input.featuringRole.trim().slice(0, 140) }
+      : {}),
+    ...(input.linkedContractId?.trim()
+      ? { linkedContractId: input.linkedContractId.trim().slice(0, 64) }
+      : {}),
     ...(input.bridgedToStory ? { bridgedToStory: true } : {}),
   };
 
@@ -2304,6 +2328,12 @@ export function updateShowbizStudioWavFile(
       | 'masterStatus'
       | 'arrangementStatus'
       | 'arrangementNote'
+      | 'coverAvatarData'
+      | 'coverThumbData'
+      | 'coverDescription'
+      | 'featuringArtist'
+      | 'featuringRole'
+      | 'linkedContractId'
       | 'releasedToDistro'
       | 'releaseId'
       | 'bridgedToStory'
@@ -2334,6 +2364,7 @@ export function updateShowbizStudioWavFile(
         ...patch,
         title: nextTitle,
         fileName: patch.title?.trim() ? buildSafeWavFileName(nextTitle) : wav.fileName,
+        ...(typeof patch.lyrics === 'string' ? { lyrics: patch.lyrics.trim().slice(0, 24000) } : {}),
         mixStatus: nextMix,
         masterStatus: nextMaster,
         arrangementStatus: nextArr,

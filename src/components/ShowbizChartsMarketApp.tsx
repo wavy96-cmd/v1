@@ -1,10 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  BadgeCheck,
   BarChart3,
   Bitcoin,
   Building2,
+  Camera,
   ChevronDown,
   ChevronUp,
   Disc3,
@@ -16,14 +25,21 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   TrendingDown,
   TrendingUp,
+  User,
+  Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import type {
   ArkState,
   ShowbizBankAccountMode,
+  ShowbizCelebrityRelationshipRecord,
   ShowbizEconomyState,
+  ShowbizInstagramAccountCategory,
+  ShowbizInstagramRankEntry,
   ShowbizMarketAsset,
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
@@ -48,9 +64,15 @@ import {
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { normalizeCharacterKey } from '../utils/characterUtils';
 import {
+  type ArtistProfileTarget,
   batchFetchSongCoverUrls,
   isValidItunesCoverUrl,
 } from '../utils/showbizArtistProfile';
+import {
+  buildInstagramRankStoryPrompt,
+  getInstagramCategoryMeta,
+  syncInstagramTop100Board,
+} from '../utils/showbizInstagramChart';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
@@ -59,12 +81,31 @@ import {
   getShowbizRegionMeta,
   resolveShowbizRegion,
 } from '../utils/showbizRegionEngine';
-import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
+import {
+  createChartShareSocialPost,
+  findArtistRelationshipRecord,
+  getCelebrityRelationshipStatusMeta,
+  syncShowbizEcosystemFull,
+} from '../utils/showbizSyncEngine';
 import { CurrencyInput } from './CurrencyInput';
 import { VirtualList } from './VirtualList';
 
-export type MarketSubTab = 'billboard' | 'melon' | 'stock' | 'crypto';
+export type MarketSubTab = 'billboard' | 'melon' | 'instagram' | 'stock' | 'crypto';
 type ChartLimitMode = 10 | 25 | 100;
+type IgLimitMode = 25 | 50 | 100;
+type IgCategoryFilter =
+  | 'all'
+  | 'media_all'
+  | 'entertainment_magazine'
+  | 'news_broadcast'
+  | ShowbizInstagramAccountCategory;
+type IgFollowerRangeFilter =
+  | 'all'
+  | 'gt_100m'
+  | 'gt_50m'
+  | 'gt_10m'
+  | '1m_10m'
+  | 'gt_1m';
 
 interface ShowbizChartsMarketAppProps {
   state: ArkState;
@@ -73,6 +114,7 @@ interface ShowbizChartsMarketAppProps {
   requestedSubTab?: MarketSubTab | null;
   onClearRequestedSubTab?: () => void;
   onOpenContracts?: () => void;
+  onOpenArtistProfile?: (target: ArtistProfileTarget) => void;
   onUpdateEconomy: (
     updater: (prev: ShowbizEconomyState) => ShowbizEconomyState,
   ) => void;
@@ -140,7 +182,7 @@ const ChartTrackCover: React.FC<{
 
   if (resolvedUrl && !failed) {
     return (
-      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-900 ring-1 ring-white/15">
+      <div className="aspect-square h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-900 ring-1 ring-white/15">
         <img
           src={resolvedUrl}
           alt={title}
@@ -148,13 +190,13 @@ const ChartTrackCover: React.FC<{
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover object-[50%_18%]"
         />
       </div>
     );
   }
   return (
-    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500/35 via-indigo-500/25 to-slate-900 text-sky-200 ring-1 ring-white/10">
+    <div className="flex aspect-square h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 text-sky-300 ring-1 ring-white/12">
       <Disc3 className="h-4.5 w-4.5" />
     </div>
   );
@@ -164,11 +206,17 @@ ChartTrackCover.displayName = 'ChartTrackCover';
 const MusicChartRow: React.FC<{
   entry: ShowbizMusicChartEntry;
   coverSrc?: string;
+  relRecord?: ShowbizCelebrityRelationshipRecord;
   onBridge: (entry: ShowbizMusicChartEntry) => void;
-}> = React.memo(({ entry, coverSrc, onBridge }) => {
+  onShare?: (entry: ShowbizMusicChartEntry) => void;
+}> = React.memo(({ entry, coverSrc, relRecord, onBridge, onShare }) => {
   const delta = entry.prevRank - entry.rank;
   const isUp = delta > 0;
   const isDown = delta < 0;
+  const relMeta =
+    relRecord && relRecord.status !== 'single_private'
+      ? getCelebrityRelationshipStatusMeta(relRecord.status)
+      : null;
   return (
     <div
       className={`flex items-center gap-2.5 border-b border-white/[0.05] px-3 py-2 transition-colors hover:bg-white/[0.03] ${
@@ -207,6 +255,11 @@ const MusicChartRow: React.FC<{
           <span className="truncate text-[12.5px] font-bold text-slate-50">
             {entry.title}
           </span>
+          {entry.featuringArtist && (
+            <span className="shrink-0 rounded bg-fuchsia-500/20 px-1 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
+              ft. {entry.featuringArtist}
+            </span>
+          )}
           {entry.isStoryArtist && (
             <span className="shrink-0 text-[10px] font-bold text-sky-300">
               ★ Trong save
@@ -217,6 +270,14 @@ const MusicChartRow: React.FC<{
           <span className="truncate font-medium text-slate-200">
             {entry.artist}
           </span>
+          {relMeta && relRecord && (
+            <span
+              title={`${relRecord.statusLabel}${relRecord.partnerName ? ` · ${relRecord.partnerName}` : ''}`}
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold leading-none ${relMeta.badgeClass}`}
+            >
+              {relMeta.compactTag}
+            </span>
+          )}
           <span>·</span>
           <span className="tabular-nums">{entry.streamsLabel}</span>
           <span>·</span>
@@ -231,18 +292,223 @@ const MusicChartRow: React.FC<{
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => onBridge(entry)}
-        title="Đưa thứ hạng ca khúc này vào mạch truyện"
-        className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl bg-white/[0.05] px-2 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-emerald-500/20 hover:text-emerald-100 hover:ring-emerald-400/35"
-      >
-        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
-      </button>
+      <div className="flex shrink-0 items-center gap-1">
+        {onShare && (
+          <button
+            type="button"
+            onClick={() => onShare(entry)}
+            title="Chia sẻ bài hát & thứ hạng về trang cá nhân MXH"
+            className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl bg-sky-500/12 px-2 text-[11px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 transition-colors hover:bg-sky-500/25 hover:text-sky-50"
+          >
+            <Share2 className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onBridge(entry)}
+          title="Đưa thứ hạng ca khúc này vào mạch truyện"
+          className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl bg-white/[0.05] px-2 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-emerald-500/20 hover:text-emerald-100 hover:ring-emerald-400/35"
+        >
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+        </button>
+      </div>
     </div>
   );
 });
 MusicChartRow.displayName = 'MusicChartRow';
+
+const InstagramRankAvatar: React.FC<{
+  src?: string;
+  name: string;
+}> = React.memo(({ src, name }) => {
+  const { resolvedUrl } = useResolvedMediaUrl(src, {
+    keyHint: `sb_ig_av_${name.slice(0, 18)}`,
+    pageIndex: null,
+    kind: 'misc',
+    enabled: Boolean(src),
+  });
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedUrl]);
+
+  const initials = useMemo(() => {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }, [name]);
+
+  if (resolvedUrl && !failed) {
+    return (
+      <div className="aspect-square h-10 w-10 shrink-0 overflow-hidden rounded-full bg-slate-900 ring-1 ring-white/15">
+        <img
+          src={resolvedUrl}
+          alt={name}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover object-[50%_18%]"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex aspect-square h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-800 via-slate-900 to-rose-950 text-[11px] font-bold text-slate-200 ring-1 ring-white/12">
+      {initials}
+    </div>
+  );
+});
+InstagramRankAvatar.displayName = 'InstagramRankAvatar';
+
+const InstagramRankRow: React.FC<{
+  entry: ShowbizInstagramRankEntry;
+  avatarSrc?: string;
+  relRecord?: ShowbizCelebrityRelationshipRecord;
+  onOpenProfile?: (entry: ShowbizInstagramRankEntry) => void;
+  onBridge: (entry: ShowbizInstagramRankEntry) => void;
+}> = React.memo(({ entry, avatarSrc, relRecord, onOpenProfile, onBridge }) => {
+  const catMeta = getInstagramCategoryMeta(entry.category);
+  const relMeta =
+    relRecord && relRecord.status !== 'single_private'
+      ? getCelebrityRelationshipStatusMeta(relRecord.status)
+      : null;
+
+  return (
+    <div
+      className={`flex items-center gap-2.5 border-b border-white/[0.05] px-3 py-2.5 transition-colors hover:bg-white/[0.03] ${
+        entry.isMain
+          ? 'bg-rose-500/12 ring-1 ring-inset ring-rose-400/35'
+          : entry.isStoryNpc
+            ? 'bg-sky-500/[0.06]'
+            : ''
+      }`}
+    >
+      <div className="flex w-9 shrink-0 flex-col items-center justify-center text-center">
+        <span
+          className={`text-sm font-extrabold leading-none tabular-nums ${
+            entry.rank === 1
+              ? 'text-amber-300'
+              : entry.rank <= 3
+                ? 'text-rose-200'
+                : entry.rank <= 10
+                  ? 'text-sky-200'
+                  : 'text-slate-200'
+          }`}
+        >
+          {entry.rank}
+        </span>
+        <span className="mt-1 text-[9px] font-semibold text-slate-500 tabular-nums">
+          TOP
+        </span>
+      </div>
+
+      {onOpenProfile ? (
+        <button
+          type="button"
+          onClick={() => onOpenProfile(entry)}
+          className="shrink-0 rounded-full transition-opacity hover:opacity-90"
+          title={`Xem trang cá nhân ${entry.name}`}
+        >
+          <InstagramRankAvatar src={avatarSrc} name={entry.name} />
+        </button>
+      ) : (
+        <InstagramRankAvatar src={avatarSrc} name={entry.name} />
+      )}
+
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1">
+          {onOpenProfile ? (
+            <button
+              type="button"
+              onClick={() => onOpenProfile(entry)}
+              className="truncate text-left text-[12.5px] font-bold text-slate-50 hover:text-sky-300"
+            >
+              {entry.name}
+            </button>
+          ) : (
+            <span className="truncate text-[12.5px] font-bold text-slate-50">
+              {entry.name}
+            </span>
+          )}
+          {entry.verified && (
+            <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+          )}
+          {entry.isMain && (
+            <span className="shrink-0 rounded bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-100">
+              ★ Bạn
+            </span>
+          )}
+          {entry.isStoryNpc && (
+            <span className="shrink-0 text-[10px] font-bold text-sky-300">
+              ★ Trong save
+            </span>
+          )}
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold leading-none ${catMeta.badgeClass}`}
+          >
+            {catMeta.shortLabel}
+          </span>
+          {relMeta && relRecord && !entry.isMain && (
+            <span
+              title={`${relRecord.statusLabel}${relRecord.partnerName ? ` · ${relRecord.partnerName}` : ''}`}
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold leading-none ${relMeta.badgeClass}`}
+            >
+              {relMeta.compactTag}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-400">
+          <span className="truncate font-medium text-sky-300/90">
+            {entry.handle}
+          </span>
+          <span>·</span>
+          <span className="font-bold text-slate-100 tabular-nums">
+            {formatCompactCountDot(entry.followers)} follow
+          </span>
+          {entry.countryOrMarket && (
+            <>
+              <span>·</span>
+              <span className="truncate text-slate-400">
+                {entry.countryOrMarket}
+              </span>
+            </>
+          )}
+        </div>
+        {entry.roleNote && (
+          <p className="mt-0.5 truncate text-[10px] text-slate-400">
+            {entry.roleNote}
+          </p>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        {onOpenProfile && (
+          <button
+            type="button"
+            onClick={() => onOpenProfile(entry)}
+            title="Xem hồ sơ / trang cá nhân"
+            className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center rounded-xl bg-sky-500/12 px-2 text-[11px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 transition-colors hover:bg-sky-500/25 hover:text-sky-50"
+          >
+            <User className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onBridge(entry)}
+          title="Đưa thông tin thứ hạng Instagram này vào mạch truyện"
+          className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center rounded-xl bg-white/[0.05] px-2 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-rose-500/20 hover:text-rose-100 hover:ring-rose-400/35"
+        >
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+        </button>
+      </div>
+    </div>
+  );
+});
+InstagramRankRow.displayName = 'InstagramRankRow';
 
 export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = React.memo(({
   state,
@@ -251,6 +517,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   requestedSubTab,
   onClearRequestedSubTab,
   onOpenContracts,
+  onOpenArtistProfile,
   onUpdateEconomy,
   onUpdatePhone,
   onBridgeToStory,
@@ -283,6 +550,18 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
   const [chartLimit, setChartLimit] = useState<ChartLimitMode>(10);
   const [chartQuery, setChartQuery] = useState('');
+  const deferredChartQuery = useDeferredValue(chartQuery);
+  const [igLimit, setIgLimit] = useState<IgLimitMode>(25);
+  const [igQuery, setIgQuery] = useState('');
+  const deferredIgQuery = useDeferredValue(igQuery);
+  const [igCategoryFilter, setIgCategoryFilter] =
+    useState<IgCategoryFilter>('all');
+  const [igFollowerRange, setIgFollowerRange] =
+    useState<IgFollowerRangeFilter>('all');
+  const [shareTarget, setShareTarget] = useState<ShowbizMusicChartEntry | null>(
+    null,
+  );
+  const [shareCaption, setShareCaption] = useState('');
   /** Cho phép chuyển xem nguồn chart khu vực khác (VD: Melon Hàn Quốc) mà không ghi đè môi trường gốc của nhân vật */
   const [viewedChartRegion, setViewedChartRegion] = useState<
     'default' | ShowbizRegionId
@@ -446,17 +725,19 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   }, [subTab, economy.billboard, economy.melon, alternateRegionalChart]);
 
   const filteredChartEntries = useMemo(() => {
-    const q = chartQuery.trim().toLowerCase();
+    const q = deferredChartQuery.trim().toLowerCase();
     if (!q) return activeChartEntries;
     return activeChartEntries.filter((e) =>
-      `${e.title} ${e.artist} ${e.rank}`.toLowerCase().includes(q),
+      `${e.title} ${e.artist} ${e.featuringArtist || ''} ${e.rank}`
+        .toLowerCase()
+        .includes(q),
     );
-  }, [activeChartEntries, chartQuery]);
+  }, [activeChartEntries, deferredChartQuery]);
 
   const visibleChartEntries = useMemo(() => {
-    if (chartQuery.trim()) return filteredChartEntries;
+    if (deferredChartQuery.trim()) return filteredChartEntries;
     return filteredChartEntries.slice(0, chartLimit);
-  }, [filteredChartEntries, chartLimit, chartQuery]);
+  }, [filteredChartEntries, chartLimit, deferredChartQuery]);
 
   const mainChartEntry = useMemo(() => {
     const mcLower = mc.name.toLowerCase();
@@ -483,6 +764,17 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   }, [economy.marketAssets, subTab]);
 
   const handleRefresh = () => {
+    if (subTab === 'instagram') {
+      const synced = syncInstagramTop100Board(state, phone);
+      onUpdatePhone?.((prev) => syncInstagramTop100Board(state, prev).nextPhone);
+      onShowBanner?.(
+        synced.mainRank
+          ? `Đã đồng bộ Top 100 Instagram Followers (${mc.name} hạng #${synced.mainRank}/100 · ${formatCompactCountDot(synced.mainFollowers)} follow).`
+          : `Đã đồng bộ Top 100 Instagram Followers (${mc.name}: ${formatCompactCountDot(synced.mainFollowers)} follow · mốc #100 là ${formatCompactCountDot(synced.threshold100)}).`,
+        'info',
+      );
+      return;
+    }
     const scope =
       subTab === 'billboard' || subTab === 'melon' ? 'charts' : 'market';
 
@@ -676,16 +968,40 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
         entry.board === 'billboard'
           ? `Billboard Hot 100 (${regionMeta.shortLabel})`
           : `${viewedRegionMeta.regionalChartTitle} (${viewedRegionMeta.shortLabel})`;
+      const titleKey = normalizeCharacterKey(entry.title);
+      const matchedRel = (phone.musicReleases || []).find(
+        (r) =>
+          normalizeCharacterKey(r.title) === titleKey ||
+          (r.tracks || []).some((t) => normalizeCharacterKey(t.title) === titleKey),
+      );
+      const featName = entry.featuringArtist || matchedRel?.featuringArtist;
+      const featText = featName ? ` (ft. ${featName})` : '';
+      const coverText = matchedRel?.coverDescription
+        ? `\n- Ảnh bìa chính thức: ${matchedRel.coverDescription} (KHÔNG tự bịa ảnh bìa khác).`
+        : '';
+      const fullLyric = (matchedRel?.lyrics || '').trim();
+      const lyricSection = fullLyric
+        ? `\n- Toàn bộ lyric chính thức (nếu NPC / fan nghe nhạc, họ nghe trọn bài, phản hồi tự nhiên đa dạng theo cá tính riêng và đúng mối quan hệ trong truyện):\n${fullLyric.slice(0, 6000)}`
+        : '';
       onBridgeToStory(
-        `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\nCa khúc "${entry.title}" của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}Hãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
+        `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\nCa khúc "${entry.title}"${featText} của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}${coverText}${lyricSection}\nHãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
       );
     },
     [
       onBridgeToStory,
+      phone.musicReleases,
       regionMeta.shortLabel,
       viewedRegionMeta.regionalChartTitle,
       viewedRegionMeta.shortLabel,
     ],
+  );
+
+  const handleOpenShareChartEntry = useCallback(
+    (entry: ShowbizMusicChartEntry) => {
+      setShareTarget(entry);
+      setShareCaption('');
+    },
+    [],
   );
 
   const [altPreviewCovers, setAltPreviewCovers] = useState<Record<string, string>>({});
@@ -723,7 +1039,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   const mcReleaseCoverByTitle = useMemo(() => {
     const map = new Map<string, string>();
     for (const rel of phone.musicReleases || []) {
-      const cov = (rel.coverAvatarData || '').trim();
+      const cov = (rel.coverThumbData || rel.coverAvatarData || '').trim();
       if (!cov) continue;
       const rk = normalizeCharacterKey(rel.title);
       if (rk && !map.has(rk)) map.set(rk, cov);
@@ -769,7 +1085,8 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
   const resolveEntryCover = useCallback(
     (entry: ShowbizMusicChartEntry): string | undefined => {
-      // 1. Always prioritize valid iTunes coverUrl first
+      // 1. Prioritize local thumbnail on entry, then valid iTunes coverUrl
+      if (entry.coverThumbData) return entry.coverThumbData;
       if (isValidItunesCoverUrl(entry.coverUrl)) return entry.coverUrl;
       const altCover = altPreviewCovers[entry.id];
       if (isValidItunesCoverUrl(altCover)) return altCover;
@@ -779,12 +1096,13 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
         return undefined;
       }
 
-      // 3. Only use Main's release art / avatar for Main's own authored songs AFTER iTunes returned no match
+      // 3. Use Main's release art (immediately if available) or avatar after iTunes miss
+      const relCover = mcReleaseCoverByTitle.get(
+        normalizeCharacterKey(entry.title),
+      );
+      if (relCover) return relCover;
       if (mcItunesMissedIds.has(entry.id)) {
-        return (
-          mcReleaseCoverByTitle.get(normalizeCharacterKey(entry.title)) ||
-          mcFallbackCover
-        );
+        return mcFallbackCover;
       }
       return undefined;
     },
@@ -794,6 +1112,84 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       mcItunesMissedIds,
       mcReleaseCoverByTitle,
       mcFallbackCover,
+    ],
+  );
+
+  const handleConfirmShareToProfile = useCallback(
+    (alsoBridgeToStory: boolean) => {
+      if (!shareTarget) return;
+      if (!onUpdatePhone) {
+        onShowBanner?.(
+          'Không thể đăng về trang cá nhân lúc này vì thiếu kết nối Showbiz Phone.',
+          'err',
+        );
+        return;
+      }
+      const boardLabel =
+        shareTarget.board === 'billboard'
+          ? 'Billboard Hot 100'
+          : viewedRegionMeta.regionalChartTitle;
+      const titleKey = normalizeCharacterKey(shareTarget.title);
+      const matchedRel = (phone.musicReleases || []).find(
+        (r) => normalizeCharacterKey(r.title) === titleKey,
+      );
+      const coverSrc = resolveEntryCover(shareTarget);
+      const thumbSrc =
+        shareTarget.coverThumbData ||
+        matchedRel?.coverThumbData ||
+        (coverSrc && coverSrc.length <= 26_000 ? coverSrc : undefined);
+      const fullImg =
+        matchedRel?.coverAvatarData || coverSrc || thumbSrc || undefined;
+      const isMine = isEntryOwnedByMain(shareTarget);
+
+      let createdEventSummary = '';
+      let postedContent = '';
+      onUpdatePhone((prevPhone) => {
+        const res = createChartShareSocialPost(state, prevPhone, {
+          title: shareTarget.title,
+          artist: shareTarget.artist,
+          featuringArtist:
+            shareTarget.featuringArtist || matchedRel?.featuringArtist,
+          boardLabel,
+          rank: shareTarget.rank,
+          peakRank: shareTarget.peakRank,
+          streamsLabel: shareTarget.streamsLabel,
+          caption: shareCaption.trim() || undefined,
+          coverImage: fullImg,
+          coverThumbData: thumbSrc,
+          isMcTrack: isMine,
+        });
+        createdEventSummary = res.eventSummary;
+        postedContent = res.post.content;
+        return res.nextPhone;
+      });
+
+      if (alsoBridgeToStory) {
+        onBridgeToStory(
+          `[Chia sẻ BXH về Trang cá nhân MXH — ${boardLabel}]\n${mc.name} vừa chia sẻ bài đăng khoe/nhắc đến "${shareTarget.title}" (${shareTarget.artist} · Hạng #${shareTarget.rank} ${boardLabel} · ${shareTarget.streamsLabel}) lên trang cá nhân:\n"${postedContent}"\nHãy lồng ghép phản ứng của fan, đồng nghiệp và mạch truyện hiện tại một cách tự nhiên.`,
+        );
+      }
+
+      setShareTarget(null);
+      setShareCaption('');
+      onShowBanner?.(
+        createdEventSummary ||
+          `Đã chia sẻ "${shareTarget.title}" (#${shareTarget.rank} ${boardLabel}) về Trang cá nhân MXH!`,
+        'info',
+      );
+    },
+    [
+      isEntryOwnedByMain,
+      mc.name,
+      onBridgeToStory,
+      onShowBanner,
+      onUpdatePhone,
+      phone.musicReleases,
+      resolveEntryCover,
+      shareCaption,
+      shareTarget,
+      state,
+      viewedRegionMeta.regionalChartTitle,
     ],
   );
 
@@ -914,10 +1310,18 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       <MusicChartRow
         entry={item}
         coverSrc={resolveEntryCover(item)}
+        relRecord={findArtistRelationshipRecord(phone, item.artist)}
         onBridge={handleBridgeChartEntry}
+        onShare={onUpdatePhone ? handleOpenShareChartEntry : undefined}
       />
     ),
-    [handleBridgeChartEntry, resolveEntryCover],
+    [
+      handleBridgeChartEntry,
+      handleOpenShareChartEntry,
+      onUpdatePhone,
+      phone,
+      resolveEntryCover,
+    ],
   );
 
   const handleBridgeAsset = (asset: ShowbizMarketAsset) => {
@@ -930,7 +1334,271 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     );
   };
 
+  const instagramSyncSnapshot = useMemo(
+    () => syncInstagramTop100Board(state, phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      state.player,
+      state.companions,
+      state.activeCompanionId,
+      state.activeStoryCompanionId,
+      state.portraitBank?.portraits,
+      phone.creatorStats?.instaFollowers,
+      phone.manualStatsOverride?.instaFollowers,
+      phone.customDisplayName,
+      phone.customHandle,
+      phone.customMcAvatarData,
+      phone.artistAvatarUrls,
+      phone.contacts,
+      phone.instagramTop100,
+    ],
+  );
+
+  // Persist stable Top 100 Instagram Followers into phone state once initialized or when Main's IG follower count changes
+  const lastIgPersistSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!onUpdatePhone || subTab !== 'instagram') return;
+    const stored = phone.instagramTop100 || [];
+    const storedMain = stored.find((e) => e.isMain);
+    const needsPersist =
+      stored.length < 100 ||
+      (storedMain?.followers ?? -1) !== instagramSyncSnapshot.mainFollowers ||
+      (storedMain?.rank ?? null) !== instagramSyncSnapshot.mainRank;
+    const sig = `${stored.length}|${instagramSyncSnapshot.mainFollowers}|${instagramSyncSnapshot.mainRank ?? 'out'}`;
+    if (!needsPersist || lastIgPersistSigRef.current === sig) return;
+    lastIgPersistSigRef.current = sig;
+    onUpdatePhone((prev) => syncInstagramTop100Board(state, prev).nextPhone);
+  }, [
+    instagramSyncSnapshot.mainFollowers,
+    instagramSyncSnapshot.mainRank,
+    onUpdatePhone,
+    phone.instagramTop100,
+    state,
+    subTab,
+  ]);
+
+  const isEntertainmentMagazineEntry = useCallback(
+    (entry: ShowbizInstagramRankEntry): boolean => {
+      if (entry.category !== 'media_outlet') return false;
+      const text = `${entry.name} ${entry.handle} ${entry.roleNote || ''}`.toLowerCase();
+      // Separate general global news / sports broadcast networks from entertainment/music/fashion magazines & showbiz outlets
+      if (/\b(bbc|cnn|espn|natgeo|national geographic)\b/.test(text)) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
+  const matchesIgFollowerRange = useCallback(
+    (followers: number, range: IgFollowerRangeFilter): boolean => {
+      if (range === 'gt_100m') return followers >= 100_000_000;
+      if (range === 'gt_50m') return followers >= 50_000_000;
+      if (range === 'gt_10m') return followers >= 10_000_000;
+      if (range === '1m_10m') {
+        return followers >= 1_000_000 && followers < 10_000_000;
+      }
+      if (range === 'gt_1m') return followers >= 1_000_000;
+      return true;
+    },
+    [],
+  );
+
+  const igCategoryCounts = useMemo(() => {
+    const counts: Record<IgCategoryFilter, number> = {
+      all: 0,
+      media_all: 0,
+      entertainment_magazine: 0,
+      news_broadcast: 0,
+      media_outlet: 0,
+      journalist_host: 0,
+      artist: 0,
+      actor: 0,
+      athlete: 0,
+      creator_fashion: 0,
+    };
+    for (const e of instagramSyncSnapshot.entries) {
+      if (!matchesIgFollowerRange(e.followers, igFollowerRange)) continue;
+      counts.all += 1;
+      counts[e.category] += 1;
+      if (e.category === 'media_outlet' || e.category === 'journalist_host') {
+        counts.media_all += 1;
+      }
+      if (e.category === 'media_outlet') {
+        if (isEntertainmentMagazineEntry(e)) {
+          counts.entertainment_magazine += 1;
+        } else {
+          counts.news_broadcast += 1;
+        }
+      }
+    }
+    return counts;
+  }, [
+    igFollowerRange,
+    instagramSyncSnapshot.entries,
+    isEntertainmentMagazineEntry,
+    matchesIgFollowerRange,
+  ]);
+
+  const categoryFilteredInstagramEntries = useMemo(() => {
+    return instagramSyncSnapshot.entries.filter((entry) => {
+      if (igCategoryFilter === 'all') return true;
+      if (igCategoryFilter === 'media_all') {
+        return (
+          entry.category === 'media_outlet' ||
+          entry.category === 'journalist_host'
+        );
+      }
+      if (igCategoryFilter === 'entertainment_magazine') {
+        return isEntertainmentMagazineEntry(entry);
+      }
+      if (igCategoryFilter === 'news_broadcast') {
+        return (
+          entry.category === 'media_outlet' &&
+          !isEntertainmentMagazineEntry(entry)
+        );
+      }
+      return entry.category === igCategoryFilter;
+    });
+  }, [
+    igCategoryFilter,
+    instagramSyncSnapshot.entries,
+    isEntertainmentMagazineEntry,
+  ]);
+
+  const igFollowerTierCounts = useMemo(() => {
+    let gt100m = 0;
+    let gt50m = 0;
+    let gt10m = 0;
+    let between1m10m = 0;
+    let gt1m = 0;
+    for (const e of categoryFilteredInstagramEntries) {
+      if (e.followers >= 100_000_000) gt100m += 1;
+      if (e.followers >= 50_000_000) gt50m += 1;
+      if (e.followers >= 10_000_000) gt10m += 1;
+      if (e.followers >= 1_000_000 && e.followers < 10_000_000) between1m10m += 1;
+      if (e.followers >= 1_000_000) gt1m += 1;
+    }
+    return {
+      all: categoryFilteredInstagramEntries.length,
+      gt_100m: gt100m,
+      gt_50m: gt50m,
+      gt_10m: gt10m,
+      '1m_10m': between1m10m,
+      gt_1m: gt1m,
+    };
+  }, [categoryFilteredInstagramEntries]);
+
+  const filteredInstagramEntries = useMemo(() => {
+    const q = deferredIgQuery.trim().toLowerCase();
+    return categoryFilteredInstagramEntries.filter((entry) => {
+      if (!matchesIgFollowerRange(entry.followers, igFollowerRange)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        entry.name.toLowerCase().includes(q) ||
+        entry.handle.toLowerCase().includes(q) ||
+        (entry.roleNote || '').toLowerCase().includes(q) ||
+        entry.categoryLabel.toLowerCase().includes(q) ||
+        (entry.countryOrMarket || '').toLowerCase().includes(q) ||
+        `#${entry.rank}` === q ||
+        String(entry.rank) === q
+      );
+    });
+  }, [
+    categoryFilteredInstagramEntries,
+    deferredIgQuery,
+    igFollowerRange,
+    matchesIgFollowerRange,
+  ]);
+
+  const visibleInstagramEntries = useMemo(
+    () =>
+      deferredIgQuery.trim()
+        ? filteredInstagramEntries
+        : filteredInstagramEntries.slice(0, igLimit),
+    [deferredIgQuery, filteredInstagramEntries, igLimit],
+  );
+
+  const handleOpenInstagramProfile = useCallback(
+    (entry: ShowbizInstagramRankEntry) => {
+      if (!onOpenArtistProfile) return;
+      const key = normalizeCharacterKey(entry.name);
+      const avatarData =
+        entry.avatarData ||
+        (entry.isMain ? mc.avatarData : undefined) ||
+        phone.artistAvatarUrls?.[key];
+      onOpenArtistProfile({
+        name: entry.name,
+        handle: entry.handle,
+        avatarData,
+        isMc: Boolean(entry.isMain),
+        roleHint: entry.roleNote || entry.categoryLabel,
+      });
+    },
+    [mc.avatarData, onOpenArtistProfile, phone.artistAvatarUrls],
+  );
+
+  const handleBridgeInstagramEntry = useCallback(
+    (entry: ShowbizInstagramRankEntry) => {
+      onBridgeToStory(
+        buildInstagramRankStoryPrompt(
+          entry,
+          mc.name,
+          instagramSyncSnapshot.mainRank,
+          instagramSyncSnapshot.mainFollowers,
+        ),
+      );
+    },
+    [
+      instagramSyncSnapshot.mainFollowers,
+      instagramSyncSnapshot.mainRank,
+      mc.name,
+      onBridgeToStory,
+    ],
+  );
+
+  const getIgItemKey = useCallback(
+    (item: ShowbizInstagramRankEntry) => item.id,
+    [],
+  );
+  const estimateIgRowHeight = useCallback(() => 74, []);
+  const renderIgRow = useCallback(
+    (item: ShowbizInstagramRankEntry) => {
+      const key = normalizeCharacterKey(item.name);
+      const avatarSrc =
+        item.avatarData ||
+        (item.isMain ? mc.avatarData : undefined) ||
+        phone.artistAvatarUrls?.[key];
+      return (
+        <InstagramRankRow
+          entry={item}
+          avatarSrc={avatarSrc}
+          relRecord={
+            item.isMain
+              ? undefined
+              : findArtistRelationshipRecord(phone, item.name)
+          }
+          onOpenProfile={
+            onOpenArtistProfile ? handleOpenInstagramProfile : undefined
+          }
+          onBridge={handleBridgeInstagramEntry}
+        />
+      );
+    },
+    [
+      handleBridgeInstagramEntry,
+      handleOpenInstagramProfile,
+      mc.avatarData,
+      onOpenArtistProfile,
+      phone,
+    ],
+  );
+
   const isChartsTab = subTab === 'billboard' || subTab === 'melon';
+  const isInstagramTab = subTab === 'instagram';
+  const isMarketTab = subTab === 'stock' || subTab === 'crypto';
 
   return (
     <div className="space-y-2.5">
@@ -941,15 +1609,19 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
             <div className="flex items-center gap-1.5">
               <BarChart3 className="h-4 w-4 shrink-0 text-emerald-300" />
               <h3 className="truncate text-[13px] font-bold text-slate-50">
-                BXH Âm nhạc &amp; Thị trường
+                {isInstagramTab
+                  ? 'Top 100 Instagram Followers'
+                  : 'BXH Âm nhạc & Thị trường'}
               </h3>
             </div>
             <p className="mt-0.5 truncate text-[10.5px] text-slate-400">
-              {isChartsTab
-                ? economy.lastChartSummary ||
-                  'Thứ hạng phản ứng theo sức nóng nghệ sĩ & diễn biến truyện.'
-                : economy.lastMarketSummary ||
-                  'Giá cổ phiếu giải trí & Coin đồng bộ theo nhịp cốt truyện.'}
+              {isInstagramTab
+                ? 'Bảng xếp hạng ổn định gồm nghệ sĩ, sao toàn cầu & giới truyền thông/báo chí.'
+                : isChartsTab
+                  ? economy.lastChartSummary ||
+                    'Thứ hạng phản ứng theo sức nóng nghệ sĩ & diễn biến truyện.'
+                  : economy.lastMarketSummary ||
+                    'Giá cổ phiếu giải trí & Coin đồng bộ theo nhịp cốt truyện.'}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -999,6 +1671,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                           : 'Top Khu vực',
                 icon: Music2,
               },
+              { id: 'instagram', label: 'IG Top 100', icon: Camera },
               { id: 'stock', label: 'Cổ phiếu', icon: TrendingUp },
               { id: 'crypto', label: 'Coin', icon: Bitcoin },
             ] as const
@@ -1013,7 +1686,9 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                 onClick={() => setSubTab(t.id)}
                 className={`flex min-h-[36px] flex-none sm:flex-1 shrink-0 items-center justify-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
+                    ? t.id === 'instagram'
+                      ? 'bg-rose-500/22 text-rose-100 ring-1 ring-inset ring-rose-400/40'
+                      : 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
                     : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
                 }`}
               >
@@ -1191,6 +1866,62 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
             </div>
           </div>
 
+          {shareTarget && (
+            <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-[#0e192d] p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ChartTrackCover
+                    src={resolveEntryCover(shareTarget)}
+                    title={shareTarget.title}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-sky-100">
+                      Chia sẻ về Trang cá nhân MXH
+                    </div>
+                    <div className="truncate text-[11px] text-slate-300">
+                      #{shareTarget.rank} · “{shareTarget.title}” — {shareTarget.artist} ({shareTarget.streamsLabel})
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareTarget(null);
+                    setShareCaption('');
+                  }}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.08] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <input
+                type="text"
+                value={shareCaption}
+                onChange={(e) => setShareCaption(e.target.value)}
+                placeholder="Viết cảm nghĩ / caption kèm bài share (bỏ trống sẽ tự tạo caption chuẩn)..."
+                className="min-h-[38px] w-full rounded-xl bg-[#070d1a] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+              />
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleConfirmShareToProfile(false)}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-sky-500/25 px-3 text-[11px] font-bold text-sky-50 ring-1 ring-inset ring-sky-400/45 hover:bg-sky-500/35"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Đăng về Trang cá nhân</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmShareToProfile(true)}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-500/25 px-3 text-[11px] font-bold text-emerald-50 ring-1 ring-inset ring-emerald-400/45 hover:bg-emerald-500/35"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <span>Đăng &amp; Đưa vào truyện</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101829]/95">
             <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2.5 text-[11px] font-semibold text-slate-400">
               <span>
@@ -1214,7 +1945,9 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                     key={entry.id}
                     entry={entry}
                     coverSrc={resolveEntryCover(entry)}
+                    relRecord={findArtistRelationshipRecord(phone, entry.artist)}
                     onBridge={handleBridgeChartEntry}
+                    onShare={onUpdatePhone ? handleOpenShareChartEntry : undefined}
                   />
                 ))}
               </div>
@@ -1266,8 +1999,305 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
         </div>
       )}
 
+      {/* TOP 100 INSTAGRAM FOLLOWERS VIEW (CELEBRITIES + MEDIA INDUSTRY) */}
+      {isInstagramTab && (
+        <div className="space-y-2.5">
+          {/* Pinned Main Position Summary Card */}
+          <div className="space-y-2 rounded-2xl border border-rose-400/25 bg-[#101829]/95 p-3">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <InstagramRankAvatar src={mc.avatarData} name={mc.name} />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-[12.5px] font-bold text-white">
+                      {mc.name}
+                    </span>
+                    <span className="truncate text-[10.5px] font-medium text-sky-300/90">
+                      {mc.handle}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-300 tabular-nums">
+                    <span className="font-bold text-rose-200">
+                      {formatCompactCountDot(instagramSyncSnapshot.mainFollowers)} follow IG
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {instagramSyncSnapshot.mainRank
+                        ? `Đang xếp hạng #${instagramSyncSnapshot.mainRank}/100`
+                        : `Cần thêm ${formatCompactCountDot(
+                            Math.max(
+                              0,
+                              instagramSyncSnapshot.threshold100 -
+                                instagramSyncSnapshot.mainFollowers,
+                            ),
+                          )} để vào #100`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span
+                  className={`rounded-lg px-2 py-1 text-[10.5px] font-bold tabular-nums ${
+                    instagramSyncSnapshot.mainRank
+                      ? 'bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/35'
+                      : 'bg-white/[0.06] text-slate-300 ring-1 ring-white/[0.1]'
+                  }`}
+                >
+                  {instagramSyncSnapshot.mainRank
+                    ? `#${instagramSyncSnapshot.mainRank}/100`
+                    : 'Ngoài Top 100'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleBridgeInstagramEntry({
+                      id: 'ig_main_mc',
+                      rank: instagramSyncSnapshot.mainRank ?? 101,
+                      name: mc.name,
+                      handle: mc.handle,
+                      category: 'artist',
+                      categoryLabel: 'Nghệ sĩ',
+                      followers: instagramSyncSnapshot.mainFollowers,
+                      isMain: true,
+                    })
+                  }
+                  title="Đưa cột mốc Instagram của bạn vào truyện"
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-rose-500/18 px-2 text-[10px] font-semibold text-rose-100 ring-1 ring-inset ring-rose-400/30 hover:bg-rose-500/28"
+                >
+                  <ArrowUpRight className="h-3 w-3 shrink-0" />
+                  <span className="hidden sm:inline">Vào truyện</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Search + Limit */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-[140px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={igQuery}
+                  onChange={(e) => setIgQuery(e.target.value)}
+                  placeholder="Tìm sao, báo chí, host, @handle, #hạng..."
+                  className="min-h-[34px] w-full rounded-xl bg-[#090f1d] pr-2.5 pl-8 text-[11.5px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-rose-400/45"
+                />
+              </div>
+              <div className="inline-flex rounded-xl bg-[#090f1d] p-0.5 ring-1 ring-inset ring-white/[0.08]">
+                {([25, 50, 100] as const).map((lim) => (
+                  <button
+                    key={lim}
+                    type="button"
+                    onClick={() => setIgLimit(lim)}
+                    className={`min-h-[30px] rounded-lg px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                      igLimit === lim
+                        ? 'bg-rose-500/25 text-rose-100'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {lim === 100 ? 'Đủ 100' : `Top ${lim}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Follower Milestone Range Filter Chips (>100M, >50M, >10M, 1M-10M, >1M) */}
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#090f1d] p-1 ring-1 ring-inset ring-white/[0.06]">
+              <span className="px-1.5 text-[10px] font-semibold text-slate-400">
+                Followers:
+              </span>
+              {(
+                [
+                  { id: 'all', label: 'Tất cả' },
+                  { id: 'gt_100m', label: '>100M' },
+                  { id: 'gt_50m', label: '>50M' },
+                  { id: 'gt_10m', label: '>10M' },
+                  { id: '1m_10m', label: '1M–10M' },
+                  { id: 'gt_1m', label: '>1M' },
+                ] as const
+              ).map((tier) => {
+                const active = igFollowerRange === tier.id;
+                const count = igFollowerTierCounts[tier.id];
+                return (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    onClick={() => setIgFollowerRange(tier.id)}
+                    className={`min-h-[26px] rounded-lg px-2 text-[10px] font-semibold tabular-nums transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-emerald-500/25 text-emerald-100 ring-1 ring-inset ring-emerald-400/45'
+                        : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
+                    }`}
+                  >
+                    {tier.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Instagram Category Panel alongside Top 100 Instagram Followers Board */}
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[196px_minmax(0,1fr)] md:items-start">
+            {/* Dedicated Instagram Category Filter Sidebar / Mobile Strip */}
+            <aside
+              aria-label="Instagram Category"
+              className="rounded-2xl border border-white/[0.08] bg-[#101829]/95 p-2.5"
+            >
+              <div className="mb-2 flex items-center justify-between gap-1.5 border-b border-white/[0.06] pb-1.5">
+                <span className="text-[11px] font-bold text-slate-100">
+                  Instagram Category
+                </span>
+                {(igCategoryFilter !== 'all' ||
+                  igFollowerRange !== 'all' ||
+                  igQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIgCategoryFilter('all');
+                      setIgFollowerRange('all');
+                      setIgQuery('');
+                    }}
+                    className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-300 hover:bg-white/[0.12] hover:text-white"
+                  >
+                    Đặt lại
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 md:flex-col md:gap-1">
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'artist', label: 'Nghệ sĩ' },
+                    { id: 'entertainment_magazine', label: 'Tạp chí giải trí' },
+                    { id: 'journalist_host', label: 'Phóng viên/Host' },
+                    { id: 'creator_fashion', label: 'Nhà sáng tạo nội dung' },
+                    { id: 'news_broadcast', label: 'Đài & Báo tin tức' },
+                    { id: 'media_all', label: 'Toàn bộ Truyền thông' },
+                    { id: 'actor', label: 'Diễn viên' },
+                    { id: 'athlete', label: 'Vận động viên' },
+                  ] as const
+                ).map((chip) => {
+                  const active = igCategoryFilter === chip.id;
+                  const count = igCategoryCounts[chip.id];
+                  const isMediaChip =
+                    chip.id === 'media_all' ||
+                    chip.id === 'entertainment_magazine' ||
+                    chip.id === 'news_broadcast' ||
+                    chip.id === 'journalist_host';
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setIgCategoryFilter(chip.id)}
+                      className={`inline-flex min-h-[28px] items-center justify-between gap-2 rounded-lg px-2 py-1 text-[10.5px] font-semibold tabular-nums transition-colors whitespace-nowrap md:w-full ${
+                        active
+                          ? isMediaChip
+                            ? 'bg-amber-500/25 text-amber-100 ring-1 ring-inset ring-amber-400/45'
+                            : 'bg-rose-500/25 text-rose-100 ring-1 ring-inset ring-rose-400/45'
+                          : 'bg-[#090f1d] text-slate-300 ring-1 ring-inset ring-white/[0.05] hover:bg-white/[0.06] hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{chip.label}</span>
+                      <span
+                        className={`shrink-0 rounded px-1 py-0.2 text-[9.5px] ${
+                          active
+                            ? 'bg-black/25 text-white'
+                            : 'bg-white/[0.05] text-slate-400'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+
+            {/* Stable Top 100 Instagram Ranked Board */}
+            <div className="min-w-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101829]/95">
+              <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b1220] px-3 py-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-bold text-slate-100">
+                  <Users className="h-3.5 w-3.5 text-rose-300" />
+                  <span>Top 100 Instagram Followers</span>
+                </span>
+                <span className="text-[10.5px] font-medium text-slate-400 tabular-nums">
+                  {visibleInstagramEntries.length}/{filteredInstagramEntries.length} tài khoản
+                </span>
+              </div>
+
+              {visibleInstagramEntries.length === 0 ? (
+                <div className="space-y-2 p-5 text-center text-xs text-slate-400">
+                  <p>Không tìm thấy tài khoản khớp bộ lọc danh mục &amp; phạm vi followers.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIgCategoryFilter('all');
+                      setIgFollowerRange('all');
+                      setIgQuery('');
+                    }}
+                    className="inline-flex min-h-[30px] items-center rounded-lg bg-white/[0.07] px-3 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.12]"
+                  >
+                    Xóa toàn bộ bộ lọc
+                  </button>
+                </div>
+              ) : visibleInstagramEntries.length <= 20 ? (
+                <div>
+                  {visibleInstagramEntries.map((entry) => (
+                    <React.Fragment key={entry.id}>
+                      {renderIgRow(entry)}
+                    </React.Fragment>
+                  ))}
+                </div>
+              ) : (
+                <VirtualList
+                  items={visibleInstagramEntries}
+                  getItemKey={getIgItemKey}
+                  estimateItemHeight={estimateIgRowHeight}
+                  renderItem={renderIgRow}
+                  scrollMode="container"
+                  gap={0}
+                  overscanPx={280}
+                  fallbackViewportHeight={440}
+                  className="max-h-[460px] overflow-y-auto"
+                  ariaLabel="Bảng xếp hạng Top 100 Instagram Followers"
+                />
+              )}
+
+              {!igQuery.trim() && filteredInstagramEntries.length > 25 && (
+                <div className="border-t border-white/[0.06] bg-[#0b1220] p-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setIgLimit((prev) =>
+                        prev === 25 ? 50 : prev === 50 ? 100 : 25,
+                      )
+                    }
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white/[0.06] px-3.5 text-[11.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12]"
+                  >
+                    {igLimit < 100 ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                        <span>
+                          {igLimit === 25
+                            ? 'Mở rộng Top 50'
+                            : `Mở rộng đầy đủ 1–${filteredInstagramEntries.length}`}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" />
+                        <span>Thu gọn về Top 25</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* STOCKS & CRYPTO VIEW */}
-      {!isChartsTab && (
+      {isMarketTab && (
         <div className="space-y-2.5">
           {/* Compact Portfolio Strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">

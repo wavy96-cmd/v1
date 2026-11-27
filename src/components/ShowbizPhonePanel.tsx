@@ -78,6 +78,7 @@ import type {
   ArkState,
   MemoryManagerConfig,
   ShowbizAccountType,
+  ShowbizCelebrityRelationshipStatus,
   ShowbizCommentGroup,
   ShowbizContractItem,
   ShowbizEconomyState,
@@ -88,6 +89,7 @@ import type {
   ShowbizPhonePost,
   ShowbizPhoneState,
   ShowbizWallpaperThemeId,
+  StoryClockState,
 } from '../types/ark';
 import {
   normalizeCharacterKey,
@@ -110,7 +112,14 @@ import {
   markContractOffersViewed,
   syncContractsAndBrandStockWithStory,
 } from '../utils/showbizContracts';
-import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
+import {
+  buildCelebrityRelationshipStoryPrompt,
+  getCelebrityRelationshipStatusMeta,
+  publishCelebrityRelationshipPost,
+  syncCelebrityRelationshipsWithWorld,
+  syncShowbizEcosystemFull,
+  syncShowbizPhoneWithStoryClockAndState,
+} from '../utils/showbizSyncEngine';
 import {
   SHOWBIZ_WALLPAPER_THEMES,
   computeShowbizNetWorthSummary,
@@ -180,7 +189,13 @@ import {
   getStoryBoundCompanionFromState,
   recompressLegacyShowbizPhoneAvatars,
 } from '../utils/storage';
-import { formatStoryClock, normalizeStoryClock } from '../utils/storyClock';
+import {
+  formatInGameRelativeTime,
+  formatStoryClock,
+  getStoryClockDayKey,
+  getStoryClockStamp,
+  normalizeStoryClock,
+} from '../utils/storyClock';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 
@@ -209,6 +224,10 @@ interface ShowbizPhonePanelProps {
     updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
   ) => void;
   onUpdatePhoneAiConfig: (nextConfig: ShowbizPhoneApiConfig) => void;
+  onApplyRootState?: (
+    updater: (prev: ArkState) => ArkState,
+    reason?: string,
+  ) => void;
   onUpdateMemory?: (
     updater: (prev: MemoryManagerConfig) => MemoryManagerConfig,
   ) => void;
@@ -245,7 +264,22 @@ const GROUP_TEMPLATES = [
   { name: 'Hội đồng nghiệp thân', topic: 'Tám chuyện showbiz, ăn khuya & drama nội bộ' },
 ];
 
-function formatRelativeTime(ts: number): string {
+function formatRelativeTime(
+  ts: number,
+  storyClock?: StoryClockState,
+  itemClockMinutes?: number,
+  itemDateLabel?: string,
+  itemDayKey?: string,
+): string {
+  if (storyClock?.enabled && storyClock?.initialized) {
+    return formatInGameRelativeTime({
+      currentClock: storyClock,
+      itemClockMinutes,
+      itemDateLabel,
+      itemDayKey,
+      fallbackRealTs: ts,
+    });
+  }
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return 'Vừa xong';
   const diffMin = Math.floor(diffSec / 60);
@@ -398,7 +432,7 @@ const ContactAvatar = React.memo(function ContactAvatar({
             referrerPolicy="no-referrer"
             onLoad={() => setImgLoaded(true)}
             onError={() => setImgError(true)}
-            className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+            className={`absolute inset-0 h-full w-full object-cover object-[50%_18%] transition-opacity duration-150 ${
               imgLoaded ? 'opacity-100' : 'opacity-0'
             }`}
           />
@@ -447,13 +481,18 @@ const ResolvedPostImage = React.memo(function ResolvedPostImage({
   });
 
   const [reservedHeight, setReservedHeight] = useState<number>(176);
+  const [imgError, setImgError] = useState<boolean>(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedUrl]);
 
   if (!hasSource) return null;
 
   return (
     <div
       ref={targetRef}
-      style={!resolvedUrl ? { minHeight: `${reservedHeight}px` } : undefined}
+      style={!resolvedUrl && !imgError ? { minHeight: `${reservedHeight}px` } : undefined}
       className="w-full"
     >
       {!shouldResolve ? (
@@ -471,7 +510,7 @@ const ResolvedPostImage = React.memo(function ResolvedPostImage({
           <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-300" />
           <span>Đang tải ảnh...</span>
         </div>
-      ) : resolvedUrl ? (
+      ) : resolvedUrl && !imgError ? (
         <button
           type="button"
           onClick={() => onClick?.(resolvedUrl)}
@@ -483,6 +522,7 @@ const ResolvedPostImage = React.memo(function ResolvedPostImage({
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
             onLoad={(e) => {
               const h = e.currentTarget.getBoundingClientRect().height;
               if (h >= 80 && Math.abs(h - reservedHeight) > 8) {
@@ -491,7 +531,7 @@ const ResolvedPostImage = React.memo(function ResolvedPostImage({
             }}
             className={
               className ||
-              'max-h-[340px] w-full object-cover transition-transform duration-300 group-hover:scale-[1.01]'
+              'max-h-[360px] w-full object-cover object-[50%_20%] transition-transform duration-300 group-hover:scale-[1.01]'
             }
           />
           <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-slate-950/75 px-2 py-1 text-[10px] font-medium text-slate-200 opacity-85 backdrop-blur-sm group-hover:opacity-100">
@@ -499,6 +539,11 @@ const ResolvedPostImage = React.memo(function ResolvedPostImage({
             <span>Phóng to</span>
           </span>
         </button>
+      ) : imgError ? (
+        <div className="flex h-36 w-full flex-col items-center justify-center gap-1.5 rounded-xl bg-[#0b1220] text-[11px] text-slate-400 ring-1 ring-white/[0.07]">
+          <Image className="h-4 w-4 text-slate-500" />
+          <span>Ảnh tạm không tải được</span>
+        </div>
       ) : null}
     </div>
   );
@@ -602,6 +647,7 @@ const ShowbizDmSectionHeaderRow = React.memo(function ShowbizDmSectionHeaderRow(
 const ShowbizDmContactRow = React.memo(function ShowbizDmContactRow({
   contact: c,
   lastMsg,
+  storyClock,
   active,
   onlineStatus,
   isShareMenuOpen,
@@ -615,6 +661,7 @@ const ShowbizDmContactRow = React.memo(function ShowbizDmContactRow({
 }: {
   contact: ShowbizPhoneContact;
   lastMsg?: ShowbizPhoneMessage;
+  storyClock?: StoryClockState;
   active: boolean;
   onlineStatus: ContactOnlineStatus;
   isShareMenuOpen: boolean;
@@ -711,7 +758,12 @@ const ShowbizDmContactRow = React.memo(function ShowbizDmContactRow({
                 )}
                 {lastMsg ? (
                   <span className="shrink-0 text-[10px] text-slate-400 whitespace-nowrap">
-                    {formatRelativeTime(lastMsg.createdAt)}
+                    {formatRelativeTime(
+                      lastMsg.createdAt,
+                      storyClock,
+                      lastMsg.storyClockMinutes,
+                      lastMsg.storyDateLabel,
+                    )}
                   </span>
                 ) : onlineStatus.isOnline ? (
                   <span
@@ -895,11 +947,13 @@ const ShowbizDmMessageRow = React.memo(function ShowbizDmMessageRow({
   msg,
   contactId,
   contactName,
+  storyClock,
   onToggleLike,
 }: {
   msg: ShowbizPhoneMessage;
   contactId: string;
   contactName: string;
+  storyClock?: StoryClockState;
   onToggleLike: (contactId: string, msgId: string) => void;
 }) {
   if (msg.isSystemNotice) {
@@ -915,7 +969,12 @@ const ShowbizDmMessageRow = React.memo(function ShowbizDmMessageRow({
           </div>
         </div>
         <span className="mt-1 text-[9.5px] text-slate-500">
-          {formatRelativeTime(msg.createdAt)}
+          {formatRelativeTime(
+            msg.createdAt,
+            storyClock,
+            msg.storyClockMinutes,
+            msg.storyDateLabel,
+          )}
         </span>
       </div>
     );
@@ -953,7 +1012,12 @@ const ShowbizDmMessageRow = React.memo(function ShowbizDmMessageRow({
         }`}
       >
         <span className="shrink-0 text-[10px] text-slate-500 whitespace-nowrap">
-          {formatRelativeTime(msg.createdAt)}
+          {formatRelativeTime(
+            msg.createdAt,
+            storyClock,
+            msg.storyClockMinutes,
+            msg.storyDateLabel,
+          )}
         </span>
         {msg.isMc && (msg.seenOnly || msg.seenAt) && (
           <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-sky-300/85 whitespace-nowrap">
@@ -1115,10 +1179,12 @@ const ShowbizGroupListRow = React.memo(function ShowbizGroupListRow({
 const ShowbizGroupMessageRow = React.memo(function ShowbizGroupMessageRow({
   msg,
   groupId,
+  storyClock,
   onToggleLike,
 }: {
   msg: ShowbizPhoneMessage;
   groupId: string;
+  storyClock?: StoryClockState;
   onToggleLike: (groupId: string, msgId: string) => void;
 }) {
   return (
@@ -1147,7 +1213,12 @@ const ShowbizGroupMessageRow = React.memo(function ShowbizGroupMessageRow({
         }`}
       >
         <span className="shrink-0 text-[10px] text-slate-500 whitespace-nowrap">
-          {formatRelativeTime(msg.createdAt)}
+          {formatRelativeTime(
+            msg.createdAt,
+            storyClock,
+            msg.storyClockMinutes,
+            msg.storyDateLabel,
+          )}
         </span>
         {!msg.isMc && msg.incomingSource && (
           <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-[9.5px] font-medium text-indigo-200/90 ring-1 ring-inset ring-indigo-400/25 whitespace-nowrap">
@@ -1180,6 +1251,7 @@ const ShowbizGroupMessageRow = React.memo(function ShowbizGroupMessageRow({
 
 const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
   post,
+  storyClock,
   mcName,
   mcHandle,
   mcAvatarData,
@@ -1205,6 +1277,7 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
   onOpenArtistProfile,
 }: {
   post: ShowbizPhonePost;
+  storyClock?: StoryClockState;
   mcName: string;
   mcHandle: string;
   mcAvatarData?: string;
@@ -1322,7 +1395,13 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500">
               <span className="whitespace-nowrap">
-                {formatRelativeTime(post.createdAt)}
+                {formatRelativeTime(
+                  post.createdAt,
+                  storyClock,
+                  post.storyClockMinutes,
+                  post.storyDateLabel,
+                  post.storyDayKey,
+                )}
               </span>
               {fCount && fCount > 0 ? (
                 <span className="inline-flex items-center gap-1 text-slate-400 whitespace-nowrap tabular-nums">
@@ -1351,7 +1430,14 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
               {post.locationTag ? <span>· {post.locationTag}</span> : null}
               {post.lastRefreshedAt ? (
                 <span>
-                  · Làm mới {formatRelativeTime(post.lastRefreshedAt)}
+                  · Làm mới{' '}
+                  {formatRelativeTime(
+                    post.lastRefreshedAt,
+                    storyClock,
+                    post.storyClockMinutes,
+                    post.storyDateLabel,
+                    post.storyDayKey,
+                  )}
                 </span>
               ) : null}
             </div>
@@ -1430,10 +1516,10 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
       )}
 
       {/* Attached Photo inside Post Card */}
-      {post.imageData && (
+      {(post.imageData || post.coverThumbData) && (
         <div className="space-y-1.5">
           <ResolvedPostImage
-            src={post.imageData}
+            src={post.imageData || post.coverThumbData || ''}
             keyHint={`post_img_${post.id}`}
             alt={`Ảnh bài đăng của ${post.isMc ? mcName : post.authorName}`}
             lazy
@@ -1736,6 +1822,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   onClearRequestedTab,
   onUpdatePhone,
   onUpdatePhoneAiConfig,
+  onApplyRootState,
   onUpdateMemory,
   onAdvanceStoryClock,
   onBridgeToStory,
@@ -1996,6 +2083,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   const [dmShareSearch, setDmShareSearch] = useState('');
   const [dmShareNote, setDmShareNote] = useState('');
   const [socialRosterSearch, setSocialRosterSearch] = useState('');
+  const [celebRelExpanded, setCelebRelExpanded] = useState(true);
+  const [celebRelFilter, setCelebRelFilter] = useState<
+    'all' | ShowbizCelebrityRelationshipStatus
+  >('all');
   const [selectedArtistProfile, setSelectedArtistProfile] =
     useState<ArtistProfileTarget | null>(null);
   const [contractToast, setContractToast] = useState<{
@@ -2172,6 +2263,82 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         (c.subtitle || '').toLowerCase().includes(q),
     );
   }, [socialEcosystemCelebrities, socialRosterSearch]);
+
+  const celebrityRelationships = useMemo(
+    () => phone.celebrityRelationships || [],
+    [phone.celebrityRelationships],
+  );
+  const filteredCelebrityRelationships = useMemo(() => {
+    if (celebRelFilter === 'all') return celebrityRelationships;
+    return celebrityRelationships.filter((r) => r.status === celebRelFilter);
+  }, [celebRelFilter, celebrityRelationships]);
+
+  // Auto-sync external celebrity dating/rumor/marriage statuses once per in-game day when viewing MXH
+  const lastCelebRelAutoSyncRef = useRef<string>('');
+  useEffect(() => {
+    if (!isVisible || !shellReady || activeTab !== 'social') return;
+    const sc = state.memory?.storyClock;
+    const dayKey = sc
+      ? `${sc.year || 2026}-${sc.month || 1}-${sc.day || 1}`
+      : `turns_${Math.floor((state.turns?.length || 0) / 4)}`;
+    const hasSeed = (phone.celebrityRelationships?.length || 0) > 0;
+    const syncedAlready =
+      hasSeed && phone.lastCelebrityRelationshipDayKey === dayKey;
+    const guardKey = `${dayKey}|${hasSeed ? '1' : '0'}`;
+    if (syncedAlready || lastCelebRelAutoSyncRef.current === guardKey) return;
+    lastCelebRelAutoSyncRef.current = guardKey;
+    onUpdatePhone((prev) => {
+      const res = syncCelebrityRelationshipsWithWorld(state, prev, {
+        forceNewUpdate: false,
+        publishGossipPost: true,
+      });
+      return res.nextPhone;
+    });
+  }, [
+    activeTab,
+    isVisible,
+    onUpdatePhone,
+    phone.celebrityRelationships?.length,
+    phone.lastCelebrityRelationshipDayKey,
+    shellReady,
+    state,
+  ]);
+
+  const handleRefreshCelebrityRelationships = useCallback(() => {
+    let summaryText = '';
+    onUpdatePhone((prev) => {
+      const res = syncCelebrityRelationshipsWithWorld(state, prev, {
+        forceNewUpdate: true,
+        publishGossipPost: true,
+      });
+      summaryText = res.summary;
+      return res.nextPhone;
+    });
+    if (summaryText) {
+      onShowBanner?.(summaryText, 'info');
+    }
+  }, [onShowBanner, onUpdatePhone, state]);
+
+  const handlePublishCelebrityRelationshipToFeed = useCallback(
+    (recordId: string) => {
+      let msg = '';
+      let isErr = false;
+      onUpdatePhone((prev) => {
+        const res = publishCelebrityRelationshipPost(state, prev, recordId);
+        if (!res.ok) {
+          msg = res.error;
+          isErr = true;
+          return prev;
+        }
+        msg = 'Đã đăng tin đời tư sao lên bảng tin MXH Showbiz.';
+        return res.nextPhone;
+      });
+      if (msg) {
+        onShowBanner?.(msg, isErr ? 'err' : 'info');
+      }
+    },
+    [onShowBanner, onUpdatePhone, state],
+  );
 
   // Auto-sync chart superstars into DM "Người lạ/Page" asynchronously after shell renders
   const lastSuperstarSyncKeyRef = useRef<string>('');
@@ -2713,6 +2880,39 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     storyClock?.enabled && storyClock?.initialized
       ? formattedStoryClock.dateStr
       : '';
+
+  // Non-destructive 2-way Story Clock -> Phone day rollover sync when opening Phone after time passes
+  const lastClockSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!isVisible || !shellReady) return;
+    const currentDayKey = getStoryClockDayKey(storyClock);
+    const syncKey = `${currentDayKey}|${phone.lastSyncedStoryDayKey || ''}|${phone.posts.length}|${phone.newsArticles?.length || 0}`;
+    if (lastClockSyncKeyRef.current === syncKey) return;
+    if (
+      phone.lastSyncedStoryDayKey === currentDayKey &&
+      phone.posts.every((p) => typeof p.storyClockMinutes === 'number') &&
+      (phone.newsArticles || []).every((a) => typeof a.storyClockMinutes === 'number')
+    ) {
+      lastClockSyncKeyRef.current = syncKey;
+      return;
+    }
+    lastClockSyncKeyRef.current = syncKey;
+    onUpdatePhone((prev) => {
+      const synced = syncShowbizPhoneWithStoryClockAndState(
+        stateRef.current,
+        prev,
+      );
+      return synced.changed ? synced.nextPhone : prev;
+    });
+  }, [
+    isVisible,
+    shellReady,
+    storyClock,
+    phone.lastSyncedStoryDayKey,
+    phone.posts,
+    phone.newsArticles,
+    onUpdatePhone,
+  ]);
 
   // Dedicated AI settings local form
   const dedicatedCfg = state.config.showbizPhoneConfig || {};
@@ -4330,12 +4530,15 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
 
     const activeContact = selectedContact;
     const now = Date.now();
+    const clockStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
     const mcMsg: ShowbizPhoneMessage = {
       id: `dm_mc_${now}`,
       senderId: 'mc',
       senderName: mcProfile.name,
       text,
       createdAt: now,
+      storyClockMinutes: clockStamp.clockMinutes,
+      storyDateLabel: clockStamp.dateLabel,
       isMc: true,
     };
     const nextHistory = [...selectedDmMessages, mcMsg];
@@ -4392,6 +4595,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       ) {
         await new Promise((resolve) => window.setTimeout(resolve, 820));
         const replyTs = Date.now();
+        const replyStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
         const proxyMsg: ShowbizPhoneMessage = {
           id: `dm_proxy_${replyTs}`,
           senderId: activeContact.id,
@@ -4399,6 +4603,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             superstarOutcome.proxySenderName || `Quản lý của ${activeContact.name}`,
           text: superstarOutcome.proxyText,
           createdAt: replyTs,
+          storyClockMinutes: replyStamp.clockMinutes,
+          storyDateLabel: replyStamp.dateLabel,
           isMc: false,
           deliveryMode: 'proxy_reply',
           deliveryNote:
@@ -4435,6 +4641,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         return;
       }
       const replyTs = Date.now();
+      const replyStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
       const replyMode = res.replyMode || 'normal';
       const isNoReplyNotice = replyMode === 'no_reply';
       const npcMsg: ShowbizPhoneMessage = {
@@ -4447,6 +4654,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             : activeContact.name,
         text: res.reply,
         createdAt: replyTs,
+        storyClockMinutes: replyStamp.clockMinutes,
+        storyDateLabel: replyStamp.dateLabel,
         isMc: false,
         ...(isNoReplyNotice ? { isSystemNotice: true } : {}),
         ...(replyMode !== 'normal' ? { deliveryMode: replyMode } : {}),
@@ -4573,6 +4782,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     if (!spontaneous && !userText) return;
 
     const now = Date.now();
+    const grpStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
     let updatedGroupForAi = activeGroup;
     if (!spontaneous && userText) {
       const mcMsg: ShowbizPhoneMessage = {
@@ -4581,6 +4791,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         senderName: mcProfile.name,
         text: userText,
         createdAt: now,
+        storyClockMinutes: grpStamp.clockMinutes,
+        storyDateLabel: grpStamp.dateLabel,
         isMc: true,
       };
       setGroupDraft('');
@@ -4618,12 +4830,15 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         return;
       }
       const baseTs = Date.now();
+      const replyGrpStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
       const npcMsgs: ShowbizPhoneMessage[] = res.replies.map((r, idx) => ({
         id: `grp_npc_${baseTs}_${idx}`,
         senderId: r.contactId,
         senderName: r.senderName,
         text: r.text,
         createdAt: baseTs + idx * 500,
+        storyClockMinutes: replyGrpStamp.clockMinutes,
+        storyDateLabel: replyGrpStamp.dateLabel,
         isMc: false,
       }));
       const fullGroupMessages = [
@@ -4668,6 +4883,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     const imageData = postImageDraft.trim();
     if ((!content && !imageData) || socialBusy) return;
     const now = Date.now();
+    const postStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
     const hashtags = postHashtags
       .split(/[\s,]+/)
       .map((h) => h.trim())
@@ -4698,6 +4914,9 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       sharedByMc: false,
       comments: [],
       createdAt: now,
+      storyClockMinutes: postStamp.clockMinutes,
+      storyDateLabel: postStamp.dateLabel,
+      storyDayKey: postStamp.dayKey,
     };
 
     setPostDraft('');
@@ -5459,12 +5678,15 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       ].filter(Boolean);
       const sharedText = bodyParts.join('\n');
       const now = Date.now();
+      const shareStamp = getStoryClockStamp(stateRef.current.memory?.storyClock);
       const msg: ShowbizPhoneMessage = {
         id: `sb_dm_share_${now}_${Math.random().toString(36).slice(2, 6)}`,
         senderId: 'mc',
         senderName: mcProfile.name,
         text: sharedText,
         createdAt: now,
+        storyClockMinutes: shareStamp.clockMinutes,
+        storyDateLabel: shareStamp.dateLabel,
         isMc: true,
       };
       onUpdatePhone((prev) => ({
@@ -5674,6 +5896,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         <ShowbizDmContactRow
           contact={c}
           lastMsg={lastMsg}
+          storyClock={storyClock}
           active={selectedContactIdValue === c.id}
           onlineStatus={onlineStatus}
           isShareMenuOpen={sharingContactId === c.id}
@@ -5691,6 +5914,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       phone.dmThreads,
       contactOnlineStatusById,
       state,
+      storyClock,
       selectedContactIdValue,
       sharingContactId,
       mcProfile.name,
@@ -5719,10 +5943,16 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         msg={msg}
         contactId={selectedContactIdValue || ''}
         contactName={selectedContactNameValue}
+        storyClock={storyClock}
         onToggleLike={stableToggleDmLike}
       />
     ),
-    [selectedContactIdValue, selectedContactNameValue, stableToggleDmLike],
+    [
+      selectedContactIdValue,
+      selectedContactNameValue,
+      storyClock,
+      stableToggleDmLike,
+    ],
   );
 
   const getContactKey = useCallback((c: ShowbizPhoneContact) => c.id, []);
@@ -5771,10 +6001,11 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       <ShowbizGroupMessageRow
         msg={msg}
         groupId={selectedGroupIdValue || ''}
+        storyClock={storyClock}
         onToggleLike={stableToggleGroupLike}
       />
     ),
-    [selectedGroupIdValue, stableToggleGroupLike],
+    [selectedGroupIdValue, storyClock, stableToggleGroupLike],
   );
 
   const getPostKey = useCallback((post: ShowbizPhonePost) => post.id, []);
@@ -5788,6 +6019,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     (post: ShowbizPhonePost) => (
       <ShowbizSocialPostRow
         post={post}
+        storyClock={storyClock}
         mcName={mcProfile.name}
         mcHandle={mcProfile.handle}
         mcAvatarData={mcProfile.avatarData}
@@ -5816,6 +6048,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       />
     ),
     [
+      storyClock,
       mcProfile.name,
       mcProfile.handle,
       mcProfile.avatarData,
@@ -6022,7 +6255,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                       src={resolvedCustomWallpaperUrl}
                       alt=""
                       referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-cover object-[50%_20%]"
                     />
                   )}
                 <div
@@ -8411,6 +8644,197 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
               </div>
             )}
 
+            {/* Celebrity Dating / Rumor / Marriage Radar (Synced to Story Clock) */}
+            <div className="space-y-2 rounded-2xl bg-[#131d2f]/95 p-3 ring-1 ring-white/[0.08]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCelebRelExpanded((v) => !v)}
+                  className="flex min-w-0 items-center gap-1.5 text-left"
+                >
+                  <Heart className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span className="truncate text-[11.5px] font-bold text-slate-100">
+                    Đời tư &amp; Hẹn hò Sao ({celebrityRelationships.length})
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                      celebRelExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshCelebrityRelationships}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 ring-1 ring-inset ring-rose-400/30 hover:bg-rose-500/25"
+                  title="Cập nhật tin hẹn hò, tin đồn, kết hôn mới theo mốc ngày truyện"
+                >
+                  <RefreshCw className="h-3 w-3 shrink-0" />
+                  <span>Cập nhật theo ngày truyện</span>
+                </button>
+              </div>
+
+              {celebRelExpanded && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ['all', 'Tất cả'],
+                        ['public_dating', 'Hẹn hò'],
+                        ['rumored_dating', 'Tin đồn'],
+                        ['married_engaged', 'Kết hôn'],
+                        ['single_private', 'Độc thân'],
+                      ] as const
+                    ).map(([key, label]) => {
+                      const active = celebRelFilter === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setCelebRelFilter(key)}
+                          className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-sky-500/25 text-sky-100 ring-1 ring-inset ring-sky-400/45'
+                              : 'bg-white/[0.04] text-slate-400 hover:bg-white/[0.08] hover:text-slate-200'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {filteredCelebrityRelationships.length === 0 ? (
+                    <p className="py-2 text-center text-[11px] text-slate-400">
+                      Chưa có nghệ sĩ thuộc nhóm trạng thái này. Bấm &ldquo;Cập nhật theo ngày truyện&rdquo; để quét tin mới.
+                    </p>
+                  ) : (
+                    <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
+                      {filteredCelebrityRelationships.slice(0, 12).map((rec) => {
+                        const meta = getCelebrityRelationshipStatusMeta(rec.status);
+                        const artistKey = normalizeCharacterKey(rec.artistName);
+                        const matchedCeleb = socialEcosystemCelebrities.find(
+                          (c) => normalizeCharacterKey(c.name) === artistKey,
+                        );
+                        const avatarSrc =
+                          matchedCeleb?.avatarData ||
+                          phone.artistAvatarUrls?.[artistKey];
+                        return (
+                          <div
+                            key={rec.id}
+                            className="space-y-1.5 rounded-xl bg-[#0c1322] p-2.5 ring-1 ring-inset ring-white/[0.06]"
+                          >
+                            <div className="flex items-start gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  stableOpenArtistProfile({
+                                    name: rec.artistName,
+                                    handle: rec.artistHandle,
+                                    avatarData: avatarSrc,
+                                    roleHint: rec.artistRole,
+                                  })
+                                }
+                                className="shrink-0 rounded-full transition-opacity hover:opacity-90"
+                                title={`Xem hồ sơ ${rec.artistName}`}
+                              >
+                                <ContactAvatar
+                                  name={rec.artistName}
+                                  avatarData={avatarSrc}
+                                  size="sm"
+                                  lazy
+                                />
+                              </button>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      stableOpenArtistProfile({
+                                        name: rec.artistName,
+                                        handle: rec.artistHandle,
+                                        avatarData: avatarSrc,
+                                        roleHint: rec.artistRole,
+                                      })
+                                    }
+                                    className="truncate text-[11.5px] font-bold text-slate-100 hover:text-sky-300"
+                                  >
+                                    {rec.artistName}
+                                  </button>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold leading-none ${meta.badgeClass}`}
+                                  >
+                                    {meta.shortLabel}
+                                  </span>
+                                  {rec.isBreakingToday && (
+                                    <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-[9px] font-bold text-rose-100">
+                                      Mới hôm nay
+                                    </span>
+                                  )}
+                                </div>
+                                {rec.partnerName && (
+                                  <div className="text-[10.5px] text-slate-300">
+                                    Cùng:{' '}
+                                    <span className="font-semibold text-white">
+                                      {rec.partnerName}
+                                    </span>
+                                    {rec.partnerRole ? ` (${rec.partnerRole})` : ''}
+                                  </div>
+                                )}
+                                <p className="text-[11px] font-medium leading-snug text-slate-200">
+                                  {rec.headline}
+                                </p>
+                                <p className="line-clamp-2 text-[10.5px] leading-snug text-slate-400">
+                                  {rec.detail}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.05] pt-1.5">
+                              <span className="text-[10px] text-slate-500">
+                                {rec.sourceOrigin === 'story'
+                                  ? 'Cốt truyện'
+                                  : rec.sourceOrigin === 'chart_ecosystem'
+                                    ? 'BXH Showbiz'
+                                    : 'MXH Showbiz'}{' '}
+                                · {rec.storyDateLabel || 'Mốc hiện tại'}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handlePublishCelebrityRelationshipToFeed(rec.id)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.1]"
+                                >
+                                  <Share2 className="h-2.5 w-2.5 shrink-0" />
+                                  <span>Đăng MXH</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onBridgeToStory(
+                                      buildCelebrityRelationshipStoryPrompt(
+                                        rec,
+                                        mcProfile.name,
+                                      ),
+                                      { autoSend: true },
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-500/25"
+                                >
+                                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
+                                  <span>Vào truyện</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             {/* MC Post Composer with Photo ("Đăng bài sống ảo") */}
             <div className="space-y-2.5 rounded-2xl bg-[#131d2f]/95 p-3.5 ring-1 ring-white/[0.08]">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -8542,7 +8966,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                     keyHint="composer_preview"
                     alt="Ảnh bài viết mới"
                     lazy={false}
-                    className="max-h-56 w-full object-cover"
+                    className="max-h-56 w-full object-cover object-[50%_20%]"
                     onClick={(url) => setLightboxImageUrl(url)}
                   />
                   <input
@@ -8715,6 +9139,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           requestedSubTab={requestedMarketSubTab}
           onClearRequestedSubTab={handleClearRequestedMarketSubTab}
           onOpenContracts={() => setActiveTab('contracts')}
+          onOpenArtistProfile={(target) => {
+            setActiveTab('social');
+            stableOpenArtistProfile(target);
+          }}
           onUpdateEconomy={handleUpdateEconomy}
           onUpdatePhone={onUpdatePhone}
           onBridgeToStory={onBridgeToStory}
@@ -8959,6 +9387,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           state={state}
           phone={phone}
           onUpdatePhone={onUpdatePhone}
+          onApplyRootState={onApplyRootState}
           onShowBanner={onShowBanner}
         />
       )}
@@ -8977,6 +9406,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     prevProps.onClearRequestedTab === nextProps.onClearRequestedTab &&
     prevProps.onUpdatePhone === nextProps.onUpdatePhone &&
     prevProps.onUpdatePhoneAiConfig === nextProps.onUpdatePhoneAiConfig &&
+    prevProps.onApplyRootState === nextProps.onApplyRootState &&
     prevProps.onUpdateMemory === nextProps.onUpdateMemory &&
     prevProps.onAdvanceStoryClock === nextProps.onAdvanceStoryClock &&
     prevProps.onBridgeToStory === nextProps.onBridgeToStory &&

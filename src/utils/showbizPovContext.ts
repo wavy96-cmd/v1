@@ -13,10 +13,9 @@ import {
   evaluateSubMilestoneStatus,
   getShowbizRegionMeta,
   isForeignCreatorForRegion,
-  resolveActiveFourBarFocus,
   resolveShowbizRegion,
-  sliceLyricsIntoFourBarBlocks,
 } from './showbizRegionEngine';
+import { resolveShowbizContactFamiliarityAndProximity } from './showbizPhone';
 import { getStoryBoundCompanionFromState } from './storage';
 
 export interface ShowbizPovMainSwitchInput {
@@ -188,21 +187,14 @@ function resolveMainIdentityLightweight(
   return { realName, displayName, handle, keySet };
 }
 
-function formatFourBarSegmentsForPrompt(lyrics: string, maxBlocks = 4): string {
-  const blocks = sliceLyricsIntoFourBarBlocks(lyrics || '');
-  if (blocks.length === 0) return '';
-  return blocks
-    .slice(0, maxBlocks)
-    .map((b, idx) => {
-      const startBar = idx * 4 + 1;
-      const endBar = startBar + Math.max(1, b.lines.length) - 1;
-      const compactLines = b.lines.map((l) => compactClip(l, 72)).join(' / ');
-      return `  • [4 bar #${idx + 1} · Bar ${startBar}-${endBar}]: "${compactLines}"`;
-    })
-    .join('\n');
+function formatFullLyricsForPov(lyrics: string, maxChars = 2400): string {
+  const clean = (lyrics || '').replace(/\r\n/g, '\n').trim();
+  if (!clean) return '';
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars).trim()}\n[...còn tiếp]`;
 }
 
-function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
+function formatReleaseCompactLine(rel: ShowbizMusicRelease, includeFullLyrics = false): string {
   const statsParts: string[] = [];
   if (rel.viewsCount > 0) {
     statsParts.push(`${formatCompactCountDot(rel.viewsCount)} view YT`);
@@ -216,6 +208,9 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
   if (rel.audioQualityScore) {
     statsParts.push(`Âm thanh ${rel.audioQualityScore}/100`);
   }
+  const featTag = rel.featuringArtist
+    ? ` ft. ${rel.featuringArtist}${rel.featuringRole ? ` (${compactClip(rel.featuringRole, 40)})` : ''}`
+    : '';
   const epTracks = Array.isArray(rel.tracks) ? rel.tracks : [];
   const epTag = epTracks.length > 0 ? ` · EP ${epTracks.length} bài` : '';
   const epTrackPreview =
@@ -223,38 +218,28 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease): string {
       ? epTracks
           .slice(0, 6)
           .map((t) => {
-            const trLine = (t.lyricBarFocusText || '')
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .find(Boolean);
-            return `#${t.trackNumber} ${compactClip(t.title, 28)}${trLine ? ` ("${compactClip(trLine, 42)}")` : ''}`;
+            const trFeat = t.featuredArtist ? ` ft. ${t.featuredArtist}` : '';
+            return `#${t.trackNumber} ${compactClip(t.title, 32)}${trFeat}`;
           })
           .join(', ')
       : '';
 
-  const fourBarBreakdown = !epTrackPreview && rel.lyrics?.trim()
-    ? formatFourBarSegmentsForPrompt(rel.lyrics, 4)
-    : '';
+  const coverMeta = (rel.coverDescription || rel.coverPrompt || '').trim();
+  const coverLine = coverMeta
+    ? `\n  • Ảnh bìa thật (PHẢI giữ đúng, không tự bịa ảnh khác): ${compactClip(coverMeta, 240)}`
+    : rel.coverAvatarData || rel.coverThumbData
+      ? `\n  • Ảnh bìa thật: Đã đính kèm ảnh bìa chính thức cho "${rel.title}" (không tự bịa chi tiết trái concept).`
+      : '';
+  const fullLyricsBlock =
+    includeFullLyrics && !epTrackPreview && rel.lyrics?.trim()
+      ? `\n  • FULL LYRICS CHÍNH THỨC (nghe trọn bài, không cắt 4 bar):\n${formatFullLyricsForPov(rel.lyrics, 2600)}`
+      : '';
 
-  const focusRaw =
-    rel.lyricBarFocusText?.trim() ||
-    resolveActiveFourBarFocus(rel.lyrics || '', rel.lyricBarPresetId);
-  const focusCompact = focusRaw
-    ? compactClip(
-        focusRaw
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .slice(0, 4)
-          .join(' / '),
-        150,
-      )
-    : '';
-  const conceptCompact = compactClip(rel.description, 85);
+  const conceptCompact = compactClip(rel.description, 120);
   const distTag = rel.distributorName ? ` · ${rel.distributorName}` : '';
   const wavTag = rel.sourceWavFileName ? ` · file ${rel.sourceWavFileName}` : '';
-  const baseLine = `- "${rel.title}" — ${rel.artistName} (${rel.genre}${epTag}${distTag}${wavTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}${epTrackPreview ? ` | Tracklist: ${epTrackPreview}` : ''}${!epTrackPreview && !fourBarBreakdown && focusCompact ? ` | 4-bar nổi bật: "${focusCompact}"` : ''}`;
-  return fourBarBreakdown ? `${baseLine}\n${fourBarBreakdown}` : baseLine;
+  const baseLine = `- "${rel.title}"${featTag} — ${rel.artistName} (${rel.genre}${epTag}${distTag}${wavTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}${epTrackPreview ? ` | Tracklist: ${epTrackPreview}` : ''}`;
+  return `${baseLine}${coverLine}${fullLyricsBlock}`;
 }
 
 function collectMainNpcInteractionMemory(
@@ -646,6 +631,9 @@ export function buildShowbizPovContextBlock(
     (phone.newsArticles || []).length > 0 ||
     (phone.trendingVideos || []).length > 0 ||
     (phone.posts || []).length > 0 ||
+    (phone.economy?.contracts || []).some((c) => c.status === 'active' || c.status === 'completed') ||
+    (phone.economy?.studioWavFiles || []).length > 0 ||
+    (phone.recentPhoneToStoryEvents || []).length > 0 ||
     Object.values(phone.dmThreads || {}).some((l) => l.length > 0);
   if (!isPovSwitchTurn && rankedTargets.length === 0 && !hasDynamicPhoneData) {
     return '';
@@ -696,12 +684,12 @@ export function buildShowbizPovContextBlock(
     sections.push(`Chủ đề / Drama / Tin tức đang hot trên Showbiz Phone:\n${buzzLines.join('\n')}`);
   }
 
-  // C. Recent Music Releases & Unreleased Studio .wav files (with 4-bar lyric breakdown for NPC listening)
+  // C. Recent Music Releases & Unreleased Studio .wav files (FULL lyrics + exact cover art metadata + ft. info)
   const recentReleases = (phone.musicReleases || []).slice(0, 2);
-  const hasRichFourBarLyrics = recentReleases.some((r) => Boolean(r.lyrics?.trim()));
+  const hasFullLyricsData = recentReleases.some((r) => Boolean(r.lyrics?.trim()));
   if (recentReleases.length > 0) {
     sections.push(
-      `Nhạc mới phát hành gần đây (đính kèm file .wav & phân đoạn lyric từng 4 bar cho NPC nghe):\n${recentReleases.map(formatReleaseCompactLine).join('\n')}`,
+      `Nhạc mới phát hành gần đây (đầy đủ Full Lyrics, thông tin ft. & mô tả ảnh bìa thật — NPC/MXH/fan nghe trọn bài, KHÔNG ép 4 bar nghe thử):\n${recentReleases.map((r, idx) => formatReleaseCompactLine(r, idx === 0)).join('\n')}`,
     );
   }
   const unreleasedWavs = (phone.economy?.studioWavFiles || [])
@@ -709,9 +697,42 @@ export function buildShowbizPovContextBlock(
     .slice(0, 1);
   if (unreleasedWavs.length > 0) {
     const w = unreleasedWavs[0];
-    const wavBars = w.lyrics?.trim() ? formatFourBarSegmentsForPrompt(w.lyrics, 3) : '';
+    const wavFeat = w.featuringArtist
+      ? ` ft. ${w.featuringArtist}${w.featuringRole ? ` (${compactClip(w.featuringRole, 40)})` : ''}`
+      : '';
+    const wavCover = w.coverDescription?.trim()
+      ? `\n  • Ảnh bìa thật: ${compactClip(w.coverDescription, 220)}`
+      : '';
+    const wavLyrics = w.lyrics?.trim()
+      ? `\n  • FULL LYRICS (.wav Studio):\n${formatFullLyricsForPov(w.lyrics, 2000)}`
+      : '';
     sections.push(
-      `Bản thu .wav mới trong Phòng thu Studio:\n- ${w.fileName} ("${w.title}" · ${w.genre} · Chất lượng ${w.audioQualityScore}/100 · Mix: ${w.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${w.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'} / Phối khí: ${w.arrangementStatus === 'arranged' ? 'Hoàn chỉnh' : 'Nháp'})${wavBars ? `\n${wavBars}` : ''}`,
+      `Bản thu .wav mới trong Phòng thu Studio:\n- ${w.fileName} ("${w.title}"${wavFeat} · ${w.genre} · Chất lượng ${w.audioQualityScore}/100 · Mix: ${w.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${w.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'} / Phối khí: ${w.arrangementStatus === 'arranged' ? 'Hoàn chỉnh' : 'Nháp'})${wavCover}${wavLyrics}`,
+    );
+  }
+
+  // C2. Đồng bộ ngược Phone -> Truyện (Hợp đồng / kèo ft. đang làm & diễn biến gần nhất trên Điện thoại Showbiz)
+  const activeContracts = (phone.economy?.contracts || [])
+    .filter((c) => c.status === 'active')
+    .slice(0, 4);
+  const recentPhoneEvents = (phone.recentPhoneToStoryEvents || []).slice(0, 5);
+  if (activeContracts.length > 0 || recentPhoneEvents.length > 0) {
+    const syncLines: string[] = [];
+    for (const c of activeContracts) {
+      const ftInfo = c.featuringArtist
+        ? ` · Ft. ${c.featuringArtist}${c.linkedTrackTitle ? ` ("${c.linkedTrackTitle}")` : ''}`
+        : '';
+      syncLines.push(
+        `- [Hợp đồng đang thực hiện] ${c.partnerName} — ${c.roleTitle}${ftInfo} (tiến độ ${c.progressPct}%)`,
+      );
+    }
+    for (const ev of recentPhoneEvents) {
+      syncLines.push(
+        `- [${ev.storyDateLabel || 'Showbiz Phone'}] ${compactClip(ev.summary, 150)}`,
+      );
+    }
+    sections.push(
+      `Đồng bộ Phone → Cốt truyện (trạng thái & sự kiện mới phát sinh trên Showbiz Phone):\n${syncLines.join('\n')}`,
     );
   }
 
@@ -726,9 +747,26 @@ export function buildShowbizPovContextBlock(
     .slice(0, 3)
     .map((s) => `#${s.rank} "${s.title}" - ${s.artist}`)
     .join(', ');
-  if (topYtStr || topSpStr) {
+  const mainIgRankEntry = (phone.instagramTop100 || []).find((e) => e.isMain);
+  const igRankNote = mainIgRankEntry
+    ? ` | Top 100 Instagram Followers (${mc.displayName} hạng #${mainIgRankEntry.rank}/100 · ${formatCompactCountDot(mainIgRankEntry.followers)} follow)`
+    : '';
+  if (topYtStr || topSpStr || igRankNote) {
     sections.push(
-      `Diễn biến BXH khu vực: YouTube (${topYtStr || 'Top 100'})${topSpStr ? ` | Spotify Global (${topSpStr})` : ''}.`,
+      `Diễn biến BXH khu vực: YouTube (${topYtStr || 'Top 100'})${topSpStr ? ` | Spotify Global (${topSpStr})` : ''}${igRankNote}.`,
+    );
+  }
+
+  // D2. Celebrity Relationship & Gossip Status Radar (MXH -> Story continuity)
+  const celebRels = (phone.celebrityRelationships || []).slice(0, 5);
+  if (celebRels.length > 0) {
+    const relLines = celebRels.map((r) => {
+      const partnerPart = r.partnerName ? ` cùng ${r.partnerName}` : '';
+      const datePart = r.storyDateLabel ? ` [${r.storyDateLabel}]` : '';
+      return `- ${r.artistName}: ${r.statusLabel}${partnerPart}${datePart} — ${compactClip(r.headline || r.detail, 110)}`;
+    });
+    sections.push(
+      `Tình trạng hẹn hò / tin đồn / kết hôn của nghệ sĩ top trên MXH (đồng bộ theo in-game time, không lặp tin cũ như tin mới):\n${relLines.join('\n')}`,
     );
   }
 
@@ -741,6 +779,20 @@ export function buildShowbizPovContextBlock(
     for (const t of rankedTargets) {
       const st = charStates.find((s) => normalizeCharacterKey(s.name) === t.key);
       const compNpc = compNpcs.find((n) => normalizeCharacterKey(n.name) === t.key);
+      const matchedContact = (phone.contacts || []).find(
+        (c) => normalizeCharacterKey(c.name) === t.key,
+      );
+      const famProx = resolveShowbizContactFamiliarityAndProximity(
+        {
+          id: matchedContact?.id || t.contact?.id || `pov_${t.key}`,
+          name: t.name,
+          relation: matchedContact?.relation || compNpc?.relationships || '',
+          contactChannel: matchedContact?.contactChannel,
+          memoryNotes: matchedContact?.memoryNotes,
+          role: t.role || compNpc?.role || '',
+        },
+        state,
+      );
 
       const estSubs =
         t.youtubeSubs ??
@@ -758,7 +810,9 @@ export function buildShowbizPovContextBlock(
       ].filter(Boolean);
 
       const stateParts = [
-        st?.location ? `Vị trí: ${compactClip(st.location, 45)}` : '',
+        `Mức độ quen biết với Main: ${famProx.familiarityLabel}`,
+        `Vị trí/Khoảng cách: ${famProx.proximityLabel}`,
+        st?.location ? `Vị trí hiện tại: ${compactClip(st.location, 45)}` : '',
         st?.mood ? `Tâm trạng: ${compactClip(st.mood, 40)}` : '',
         st?.status ? `Trạng thái: ${compactClip(st.status, 55)}` : '',
         compNpc?.personality ? `Tính cách: ${compactClip(compNpc.personality, 65)}` : '',
@@ -779,15 +833,21 @@ export function buildShowbizPovContextBlock(
     [
       'Quy tắc nhập vai khi cắt cảnh / chuyển góc nhìn Showbiz:',
       `- Thế giới vận hành độc lập theo đúng khu vực ${regionMeta.shortLabel}: Idol/nghệ sĩ/streamer có lịch trình, cá tính, vị thế và câu chuyện riêng (tour, thu âm, stream, báo chí) — KHÔNG viết như thể mọi suy nghĩ hay cuộc trò chuyện của họ đều xoay quanh Main.`,
-      '- Nối tiếp ký ức tự nhiên: Nếu ở trên có lịch sử DM, chat nhóm, bình luận MXH/nhạc hoặc trí nhớ truyện với Main, nhân vật ĐƯỢC PHÉP nhớ chính xác chi tiết đó (ví dụ đã đọc DM, thấy Main comment vào bài/track, ấn tượng 4-bar lyric hoặc còn bận/tò mò/khó chịu theo đúng độ thân thiết) mà không tự mâu thuẫn.',
-      '- QUY TẮC NPC NGHE NHẠC TỪNG 4 BAR: Khi cắt cảnh sang các NPC / Idol / Producer / Fan đang nghe bài hát hoặc file .wav của Main, hãy để họ nghe và phản hồi tuần tự theo từng đoạn lyric 4 bar (4 bar #1 → 4 bar #2 → 4 bar #3...), trích dẫn tự nhiên câu chữ thật trong lyric cùng cảm nhận về chất lượng thu âm/mix/master.',
+      '- KIỂM CHỨNG GẶP GỠ & KHOẢNG CÁCH: Nếu hồ sơ trên ghi "Chưa từng gặp / Chưa quen biết" hoặc "KHÔNG ở cùng nơi", TUYỆT ĐỐI CẤM tự giả định nhân vật đang ở cạnh Main hay đã quen thân với Main.',
+      '- Nối tiếp ký ức tự nhiên: Nếu ở trên có lịch sử DM, chat nhóm, bình luận MXH/nhạc hoặc trí nhớ truyện với Main, nhân vật ĐƯỢC PHÉP nhớ chính xác chi tiết đó mà không tự mâu thuẫn.',
+      '- QUY TẮC NGHE TRỌN BÀI & ĐÚNG ẢNH BÌA THẬT: Khi cắt cảnh sang các NPC / Idol (như nhóm nhạc, producer, đồng nghiệp), MXH hoặc fan đang nghe bài hát đã phát hành hay bản thu .wav của Main, hãy để họ nghe TRỌN VẸN toàn bộ bài hát dựa trên FULL LYRICS ở trên rồi phản ứng tự nhiên, đa sắc thái theo cá tính từng người (trích dẫn tự nhiên câu lyric nổi bật, nhận xét giai điệu, vibe, phối khí, chất lượng âm thanh, nghệ sĩ ft.). TUYỆT ĐỐI KHÔNG ép "thể hiện 4 bars nghe thử", KHÔNG yêu cầu người chơi dán lại lyric/ảnh bìa, và TUYỆT ĐỐI KHÔNG tự bịa ảnh bìa khác với mô tả ảnh bìa thật ở trên.',
       '- Nếu chưa có tương tác trước đó và Main vẫn ở giai đoạn Mục tiêu triệu sub / Ngoài Top 100, tuyệt đối không cho siêu sao tự nhiên biết rõ hay săn đón Main vô lý.',
     ].join('\n'),
   );
 
-  // Enforce token/char cap while preserving 4-bar lyric segments when present
+  // Enforce token/char cap while preserving FULL lyrics, cover art metadata & Phone->Story events
   const joined = sections.join('\n\n');
-  const MAX_SHOWBIZ_POV_CHARS = hasRichFourBarLyrics || unreleasedWavs.length > 0 ? 2750 : 1950;
+  const MAX_SHOWBIZ_POV_CHARS =
+    hasFullLyricsData || unreleasedWavs.length > 0
+      ? 5600
+      : recentPhoneEvents.length > 0
+        ? 3200
+        : 2300;
   if (joined.length <= MAX_SHOWBIZ_POV_CHARS) {
     return joined;
   }

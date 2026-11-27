@@ -45,7 +45,7 @@ import {
 } from '../utils/showbizEconomy';
 import {
   composeAndGenerateMusicCoverWithAi,
-  compressMusicCoverAvatar,
+  compressMusicCoverBundle,
   evaluateMainShowbizFame,
   generateMusicFanReactionsWithAi,
   getStoryClockCompactLabel,
@@ -188,6 +188,12 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
       const [coverAvatarData, setCoverAvatarData] = useState<
         string | undefined
       >(undefined);
+      const [coverThumbData, setCoverThumbData] = useState<string | undefined>(
+        undefined,
+      );
+      const [coverDescription, setCoverDescription] = useState('');
+      const [featuringArtist, setFeaturingArtist] = useState('');
+      const [featuringRole, setFeaturingRole] = useState('');
       const [coverPrompt, setCoverPrompt] = useState('');
 
       // Multi-track EP / Mini Album state
@@ -240,6 +246,17 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           setLyrics(wav.lyrics);
           setLyricBarFocusText('');
         }
+        if (wav.coverAvatarData || wav.coverThumbData) {
+          setCoverAvatarData(wav.coverAvatarData || wav.coverThumbData);
+          setCoverThumbData(wav.coverThumbData || wav.coverAvatarData);
+        }
+        if (wav.coverDescription) {
+          setCoverDescription(wav.coverDescription);
+        }
+        if (wav.featuringArtist) {
+          setFeaturingArtist(wav.featuringArtist);
+          setFeaturingRole(wav.featuringRole || '');
+        }
         if (wav.arrangementNote && !description.trim()) {
           setDescription(
             `File master ${wav.fileName} (${wav.audioQualityScore}/100 điểm âm thanh · ${wav.arrangementNote})`,
@@ -251,7 +268,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
         }
         if (releaseType === 'ep') setReleaseType('single');
         onShowBanner?.(
-          `Đã gán file ${wav.fileName} (${wav.audioQualityScore}/100 điểm) kèm full lyric từ Phòng thu Studio.`,
+          `Đã gán file ${wav.fileName} (${wav.audioQualityScore}/100 điểm) kèm full lyric${wav.coverAvatarData || wav.coverThumbData ? ' & ảnh bìa' : ''}${wav.featuringArtist ? ` · ft. ${wav.featuringArtist}` : ''} từ Phòng thu Studio.`,
           'info',
         );
       };
@@ -350,17 +367,15 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
       const handlePickCover = async (file: File) => {
         setUploadingCover(true);
         try {
-          const res = await compressMusicCoverAvatar(file, {
-            maxEdge: 220,
-            quality: 0.78,
-          });
-          if (!res.ok || !res.imageData) {
+          const res = await compressMusicCoverBundle(file);
+          if (!res.ok || !res.coverAvatarData) {
             onShowBanner?.(res.error || 'Không thể nén ảnh bìa.', 'err');
             return;
           }
-          setCoverAvatarData(res.imageData);
+          setCoverAvatarData(res.coverAvatarData);
+          setCoverThumbData(res.coverThumbData || res.coverAvatarData);
           onShowBanner?.(
-            `Đã chọn ảnh bìa phát hành (~${res.approxKb || 16} KB).`,
+            `Đã chọn ảnh bìa + thumbnail nhẹ (~${res.approxKb || 16} KB).`,
             'info',
           );
         } finally {
@@ -397,8 +412,21 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             artistName: mc.name,
           });
           setCoverPrompt(res.coverPrompt);
+          if (!coverDescription.trim() && res.coverPrompt) {
+            setCoverDescription(res.coverPrompt.slice(0, 260));
+          }
           if (res.coverAvatarData) {
             setCoverAvatarData(res.coverAvatarData);
+            try {
+              const bundle = await compressMusicCoverBundle(res.coverAvatarData);
+              setCoverThumbData(
+                bundle.ok && bundle.coverThumbData
+                  ? bundle.coverThumbData
+                  : res.coverAvatarData,
+              );
+            } catch {
+              setCoverThumbData(res.coverAvatarData);
+            }
           }
           onShowBanner?.(res.note, 'info');
         } finally {
@@ -503,6 +531,18 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             distributorName: distributor.trim() || 'Independent',
             distributedPlatforms: selectedPlatforms,
             ...(coverAvatarData ? { coverAvatarData } : {}),
+            ...(coverThumbData || coverAvatarData
+              ? { coverThumbData: coverThumbData || coverAvatarData }
+              : {}),
+            ...(coverDescription.trim()
+              ? { coverDescription: coverDescription.trim().slice(0, 420) }
+              : {}),
+            ...(featuringArtist.trim()
+              ? { featuringArtist: featuringArtist.trim().slice(0, 80) }
+              : {}),
+            ...(featuringRole.trim()
+              ? { featuringRole: featuringRole.trim().slice(0, 140) }
+              : {}),
             ...(coverPrompt.trim() ? { coverPrompt: coverPrompt.trim() } : {}),
             viewsCount: 0,
             likesCount: 0,
@@ -604,6 +644,21 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             estimatedRoyaltyUsd: estRoyaltyUsd,
             region: activeRegion,
             ...(coverAvatarData ? { coverAvatarData } : {}),
+            ...(coverThumbData || coverAvatarData
+              ? { coverThumbData: coverThumbData || coverAvatarData }
+              : {}),
+            ...(coverDescription.trim()
+              ? { coverDescription: coverDescription.trim().slice(0, 420) }
+              : coverPrompt.trim()
+                ? { coverDescription: coverPrompt.trim().slice(0, 420) }
+                : {}),
+            ...(featuringArtist.trim()
+              ? { featuringArtist: featuringArtist.trim().slice(0, 80) }
+              : {}),
+            ...(featuringRole.trim()
+              ? { featuringRole: featuringRole.trim().slice(0, 140) }
+              : {}),
+            ...(cleanLyrics ? { lyrics: cleanLyrics } : {}),
             ...(normalizedTracks && normalizedTracks.length > 0
               ? { trackCount: normalizedTracks.length }
               : {}),
@@ -661,8 +716,11 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                   fame.instaFollowers >= 250_000,
                 isMc: true,
                 isDrama: false,
-                content: `🎧 "${finalizedRelease.title}" (${RELEASE_TYPE_LABELS[releaseType]}${normalizedTracks && normalizedTracks.length > 0 ? ` · ${normalizedTracks.length} track` : ''} · ${finalizedRelease.genre}) đã chính thức phát hành trên ${platformListText || 'các nền tảng số'} qua ${finalizedRelease.distributorName}!${epTrackPromo}${quoteExcerpt}`,
+                content: `🎧 "${finalizedRelease.title}"${finalizedRelease.featuringArtist ? ` (ft. ${finalizedRelease.featuringArtist})` : ''} (${RELEASE_TYPE_LABELS[releaseType]}${normalizedTracks && normalizedTracks.length > 0 ? ` · ${normalizedTracks.length} track` : ''} · ${finalizedRelease.genre}) đã chính thức phát hành trên ${platformListText || 'các nền tảng số'} qua ${finalizedRelease.distributorName}!${epTrackPromo}${quoteExcerpt}`,
                 ...(coverAvatarData ? { imageData: coverAvatarData } : {}),
+                ...(coverThumbData || coverAvatarData
+                  ? { coverThumbData: coverThumbData || coverAvatarData }
+                  : {}),
                 locationTag: regionMeta.hubs[0] || regionMeta.shortLabel,
                 hashtags: [
                   '#NewMusic',
@@ -749,6 +807,11 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                 releasedToDistro: true,
                 releaseId: finalizedRelease.id,
                 lyrics: cleanLyrics || selectedWav.lyrics,
+                ...(coverAvatarData ? { coverAvatarData } : {}),
+                ...(coverThumbData ? { coverThumbData } : {}),
+                ...(coverDescription.trim() ? { coverDescription: coverDescription.trim() } : {}),
+                ...(featuringArtist.trim() ? { featuringArtist: featuringArtist.trim() } : {}),
+                ...(featuringRole.trim() ? { featuringRole: featuringRole.trim() } : {}),
               });
             }
 
@@ -780,6 +843,10 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           setLyricBarFocusText('');
           setLyricBarPresetId('hook_4');
           setCoverAvatarData(undefined);
+          setCoverThumbData(undefined);
+          setCoverDescription('');
+          setFeaturingArtist('');
+          setFeaturingRole('');
           setCoverPrompt('');
           setSelectedWavId('');
           if (isEpMode) {
@@ -789,7 +856,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           }
 
           onShowBanner?.(
-            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`}${selectedWav ? ` (từ ${selectedWav.fileName})` : ''} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(boostedSpotifyStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
+            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`}${featuringArtist.trim() ? ` ft. ${featuringArtist.trim()}` : ''}${selectedWav ? ` (từ ${selectedWav.fileName})` : ''} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(boostedSpotifyStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
             'info',
           );
         } finally {
@@ -801,30 +868,42 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
         const rel = (phone.musicReleases || []).find(
           (r) => r.id === rec.releaseId,
         );
+        const featName = rel?.featuringArtist || rec.featuringArtist || '';
+        const featRole = rel?.featuringRole || rec.featuringRole || '';
+        const featStr = featName
+          ? ` (ft. ${featName}${featRole ? ` · ${featRole}` : ''})`
+          : '';
+        const realCoverDesc = (
+          rel?.coverDescription ||
+          rec.coverDescription ||
+          rel?.coverPrompt ||
+          ''
+        ).trim();
+        const fullLyrics = (rel?.lyrics || rec.lyrics || '').trim();
         const trackListLine =
           rel?.tracks && rel.tracks.length > 0
-            ? `\nTracklist (${rel.tracks.length} bài): ${rel.tracks
-                .slice(0, 8)
-                .map((t) => `#${t.trackNumber} ${t.title}`)
-                .join(' · ')}.`
+            ? `\nTracklist (${rel.tracks.length} bài):\n${rel.tracks
+                .slice(0, 10)
+                .map(
+                  (t) =>
+                    `  #${t.trackNumber} ${t.title}${t.featuredArtist ? ` ft. ${t.featuredArtist}` : ''}${t.lyrics?.trim() ? `\n${t.lyrics.trim()}` : ''}`,
+                )
+                .join('\n')}`
             : '';
-        const fourBarLines = rel?.lyrics?.trim()
-          ? sliceLyricsIntoFourBarBlocks(rel.lyrics)
-              .slice(0, 5)
-              .map(
-                (b, idx) =>
-                  `  • [4 bar #${idx + 1}]: "${b.lines.join(' / ')}"`,
-              )
-              .join('\n')
-          : '';
         onBridgeToStory(
           `[Phân phối nhạc đa nền tảng — ${rec.distributorName}${rec.sourceWavFileName ? ` · File ${rec.sourceWavFileName}` : ''}]\n` +
-            `${mc.name} vừa chính thức phát hành "${rec.title}"${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.${trackListLine}` +
+            `${mc.name} vừa chính thức phát hành "${rec.title}"${featStr}${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.` +
             `${rel ? ` Ghi nhận hiện tại: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify${rel.billboardCurrentRank ? `, Billboard #${rel.billboardCurrentRank}` : ''}${rel.audioQualityScore ? `, chất lượng phòng thu ${rel.audioQualityScore}/100` : ''}, doanh thu bản quyền ${formatUsdStandard(rel.royaltyEarnedUsd || rec.estimatedRoyaltyUsd)}.` : ''}` +
-            (fourBarLines
-              ? `\nLyric gắn liền bản thu (chia từng đoạn 4 bar):\n${fourBarLines}\nYÊU CẦU KHI CẮT CẢNH SANG NPC NGHE NHẠC: Hãy để NPC/khán giả/nghệ sĩ nghe và phản hồi tuần tự theo từng đoạn lyric mỗi 4 bar ở trên, bám sát từng câu chữ và cảm nhận chất lượng âm thanh.`
+            (realCoverDesc
+              ? `\nẢNH BÌA CHÍNH THỨC (PHẢI mô tả đúng nếu có nhắc, TUYỆT ĐỐI không tự bịa ảnh bìa khác): ${realCoverDesc}`
+              : rec.coverAvatarData || rec.coverThumbData || rel?.coverAvatarData || rel?.coverThumbData
+                ? `\nBài hát đã có ảnh bìa chính thức đính kèm trên hệ thống Showbiz Phone (giữ đúng concept "${rec.title}", không tự bịa hình ảnh trái ngược).`
+                : '') +
+            trackListLine +
+            (!trackListLine && fullLyrics
+              ? `\nTOÀN BỘ LỜI BÀI HÁT CHÍNH THỨC (FULL LYRICS — ĐẦY ĐỦ VERSE/CHORUS/BRIDGE):\n${fullLyrics}`
               : '') +
-            ` Hãy tiếp diễn mạch truyện theo đúng tầm danh tiếng hiện tại của ${mc.name}.`,
+            `\nYÊU CẦU KHI CẮT CẢNH SANG NPC / KHÁN GIẢ / MXH NGHE NHẠC: Để họ nghe TRỌN VẸN cả bài hát (KHÔNG ép "4 bar nghe thử", KHÔNG yêu cầu người chơi dán lại lyric hay ảnh bìa), rồi phản ứng tự nhiên, đa sắc thái theo tính cách từng người (trích dẫn câu lyric ấn tượng, nhận xét vibe, giai điệu, phối khí, sản xuất âm nhạc và ảnh bìa thật). TUYỆT ĐỐI không tự bịa cuộc gặp gỡ chưa có với ${mc.name}.`,
           { autoSend: true },
         );
       };
@@ -1128,24 +1207,68 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
               />
             </label>
 
+            {/* Featuring (ft.) & Real Cover Description */}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-fuchsia-200">
+                  Nghệ sĩ kết hợp · Featuring (ft.)
+                </span>
+                <input
+                  type="text"
+                  value={featuringArtist}
+                  onChange={(e) => setFeaturingArtist(e.target.value)}
+                  maxLength={80}
+                  placeholder="VD: Jennie, Rosé, SZA, The Weeknd..."
+                  className="min-h-[36px] w-full rounded-xl bg-[#090f1d] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-fuchsia-200">
+                  Vai trò / Phần ft. (tùy chọn)
+                </span>
+                <input
+                  type="text"
+                  value={featuringRole}
+                  onChange={(e) => setFeaturingRole(e.target.value)}
+                  maxLength={140}
+                  placeholder="VD: Verse 2 & Bridge, Hook đôi, Producer..."
+                  className="min-h-[36px] w-full rounded-xl bg-[#090f1d] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-fuchsia-400/50"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-sky-200">
+                Mô tả ảnh bìa thật (để cắt cảnh NPC &amp; truyện mô tả đúng, không tự bịa)
+              </span>
+              <input
+                type="text"
+                value={coverDescription}
+                onChange={(e) => setCoverDescription(e.target.value)}
+                maxLength={420}
+                placeholder="VD: Ảnh đen trắng đứng dưới ánh đèn neon đỏ trên sân thượng Seoul, áo khoác da..."
+                className="min-h-[36px] w-full rounded-xl bg-[#090f1d] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+              />
+            </label>
+
             {/* Single / MV / Demo / Live: Form gọn cho 1 bài */}
             {!isEpMode ? (
               <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0a1120] p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
                     <FileText className="h-3.5 w-3.5 text-indigo-300" />
-                    <span>Full Lyrics &amp; Preset 4 Bar nghe thử</span>
+                    <span>Lời bài hát đầy đủ (Full Lyrics — Nghe trọn bài)</span>
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    Cộng đồng phản hồi đúng lời
+                    Lưu trọn bài cho NPC, MXH &amp; Fan
                   </span>
                 </div>
                 <textarea
                   rows={5}
                   value={lyrics}
                   onChange={(e) => setLyrics(e.target.value)}
-                  maxLength={5000}
-                  placeholder="Dán toàn bộ lời bài hát (Full Lyrics) để bình luận & báo chí trích dẫn đúng câu hát..."
+                  maxLength={24000}
+                  placeholder="Dán toàn bộ lời bài hát đầy đủ (Verse, Chorus, Bridge, Outro) — hệ thống tự động đưa nguyên vẹn vào cắt cảnh NPC & phản ứng MXH mà không cắt 4 bar..."
                   className="w-full rounded-xl bg-[#070c17] p-2.5 font-mono text-[11.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
                 />
                 <div className="flex flex-wrap gap-1.5">
@@ -1445,24 +1568,31 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
 
             {/* Cover Art */}
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-[#0a1120] p-2.5">
-              <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/15">
+              <div className="relative h-14 w-14 aspect-square shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/15">
                 {coverAvatarData ? (
                   <>
                     <img
                       src={coverAvatarData}
                       alt="Cover"
-                      className="h-full w-full object-cover"
+                      onError={() => {
+                        setCoverAvatarData(undefined);
+                        setCoverThumbData(undefined);
+                      }}
+                      className="h-full w-full object-cover object-[50%_18%]"
                     />
                     <button
                       type="button"
-                      onClick={() => setCoverAvatarData(undefined)}
+                      onClick={() => {
+                        setCoverAvatarData(undefined);
+                        setCoverThumbData(undefined);
+                      }}
                       className="absolute top-0.5 right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-rose-200"
                     >
                       <X className="h-3 w-3" />
                     </button>
                   </>
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-indigo-600/80 to-fuchsia-600/80 text-white">
+                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-slate-800 via-slate-900 to-sky-950 text-sky-300">
                     <Disc3 className="h-6 w-6" />
                   </div>
                 )}

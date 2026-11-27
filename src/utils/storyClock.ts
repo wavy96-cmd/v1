@@ -449,6 +449,130 @@ export function clockToEpochMinutes(clock: StoryClockState): number {
   return Math.floor(d.getTime() / 60000);
 }
 
+export function getStoryClockDayKey(clock?: StoryClockState | null): string {
+  const safe = normalizeStoryClock(clock);
+  return `${String(safe.year).padStart(4, '0')}-${pad2(safe.month)}-${pad2(safe.day)}`;
+}
+
+export function getStoryClockStamp(clock?: StoryClockState | null): {
+  clockMinutes: number;
+  dayKey: string;
+  dateLabel: string;
+  shortTime: string;
+  dateStr: string;
+  compactLabel: string;
+} {
+  const safe = normalizeStoryClock(clock);
+  const formatted = formatStoryClock(safe);
+  return {
+    clockMinutes: clockToEpochMinutes(safe),
+    dayKey: getStoryClockDayKey(safe),
+    dateLabel: formatted.shortDateTime,
+    shortTime: formatted.timeStr,
+    dateStr: formatted.dateStr,
+    compactLabel: formatted.compactLabel,
+  };
+}
+
+const STALE_RELATIVE_LABEL_REGEX =
+  /^(?:vừa\s*(?:xong|đăng|cập\s*nhật|lên\s*sóng)|mới\s*(?:đây|đăng)|vài\s*(?:giây|phút)\s*trước|\d+\s*(?:giây|phút|giờ)\s*trước)$/i;
+
+/**
+ * Định dạng mốc thời gian hiển thị trên MXH / Báo chí / Tin nhắn theo ĐỒNG HỒ TRONG TRUYỆN (storyClock).
+ * - Tuyệt đối không hiển thị "vài phút trước / 1 giờ trước" khi cốt truyện đã bước sang ngày mới hoặc tua qua 24h.
+ */
+export function formatInGameRelativeTime(options: {
+  itemClockMinutes?: number;
+  itemDateLabel?: string;
+  itemDayKey?: string;
+  currentClock?: StoryClockState | null;
+  fallbackRealTs?: number;
+  fallbackLabel?: string;
+}): string {
+  const {
+    itemClockMinutes,
+    itemDateLabel,
+    itemDayKey,
+    currentClock,
+    fallbackRealTs,
+    fallbackLabel,
+  } = options;
+
+  const hasValidClock = Boolean(currentClock && currentClock.enabled !== false);
+  if (hasValidClock && currentClock) {
+    const curStamp = getStoryClockStamp(currentClock);
+    if (
+      typeof itemClockMinutes === 'number' &&
+      Number.isFinite(itemClockMinutes)
+    ) {
+      const diffMin = curStamp.clockMinutes - itemClockMinutes;
+      const sameDay = itemDayKey ? itemDayKey === curStamp.dayKey : diffMin < 24 * 60;
+
+      if (diffMin < 0) {
+        return itemDateLabel || fallbackLabel || curStamp.dateLabel;
+      }
+      if (sameDay && diffMin <= 2) {
+        return `Vừa xong · ${curStamp.shortTime}`;
+      }
+      if (sameDay && diffMin < 60) {
+        return `${Math.max(1, Math.round(diffMin))} phút trước`;
+      }
+      if (sameDay && diffMin < 24 * 60) {
+        const hrs = Math.max(1, Math.floor(diffMin / 60));
+        return `${hrs} giờ trước`;
+      }
+
+      // Đã sang ngày khác trong truyện hoặc quá 24h
+      const calendarDayDiff = (() => {
+        if (itemDayKey && /^\d{4}-\d{2}-\d{2}$/.test(itemDayKey)) {
+          const [iy, im, id] = itemDayKey.split('-').map(Number);
+          const itemDayStart = Date.UTC(iy, (im || 1) - 1, id || 1);
+          const safeCur = normalizeStoryClock(currentClock);
+          const curDayStart = Date.UTC(safeCur.year, safeCur.month - 1, safeCur.day);
+          return Math.max(1, Math.round((curDayStart - itemDayStart) / 86_400_000));
+        }
+        return Math.max(1, Math.floor(diffMin / (24 * 60)));
+      })();
+
+      if (calendarDayDiff === 1) {
+        const timeMatch = itemDateLabel?.match(/(\d{2}:\d{2})/);
+        return timeMatch ? `Hôm qua · ${timeMatch[1]}` : 'Hôm qua';
+      }
+      if (calendarDayDiff <= 6) {
+        const shortDate = itemDateLabel?.split('·')[0]?.trim();
+        return shortDate
+          ? `${calendarDayDiff} ngày trước · ${shortDate}`
+          : `${calendarDayDiff} ngày trước`;
+      }
+      return itemDateLabel || `${calendarDayDiff} ngày trước`;
+    }
+
+    // Dữ liệu cũ chưa có itemClockMinutes: kiểm tra itemDateLabel / fallbackLabel xem có lệch ngày hiện tại không
+    const candidateLabel = (itemDateLabel || fallbackLabel || '').trim();
+    if (candidateLabel) {
+      if (STALE_RELATIVE_LABEL_REGEX.test(candidateLabel)) {
+        // Không giữ nhãn "Vừa cập nhật" chung chung cho dữ liệu cũ; gắn mốc ngày trong truyện
+        return curStamp.dateLabel;
+      }
+      return candidateLabel;
+    }
+  }
+
+  if (fallbackLabel && fallbackLabel.trim()) {
+    return fallbackLabel.trim();
+  }
+  if (typeof fallbackRealTs === 'number' && Number.isFinite(fallbackRealTs)) {
+    const diffSec = Math.max(0, Math.floor((Date.now() - fallbackRealTs) / 1000));
+    if (diffSec < 60) return 'Vừa xong';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin} phút trước`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr} giờ trước`;
+    return `${Math.floor(diffHr / 24)} ngày trước`;
+  }
+  return 'Vừa xong';
+}
+
 function stripThinkingForTimeScan(raw: string): string {
   const safeRaw = String(raw ?? '');
   if (!safeRaw) return '';

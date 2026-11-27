@@ -105,6 +105,10 @@ interface ShowbizFixAssistantModalProps {
   onUpdatePhone: (
     updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
   ) => void;
+  onApplyRootState?: (
+    updater: (prev: ArkState) => ArkState,
+    reason?: string,
+  ) => void;
   onShowBanner?: (text: string, type?: 'info' | 'err') => void;
 }
 
@@ -889,7 +893,7 @@ function inferFixActionsFromUserText(
 }
 
 export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
-  React.memo(({ open, onClose, state, phone, onUpdatePhone, onShowBanner }) => {
+  React.memo(({ open, onClose, state, phone, onUpdatePhone, onApplyRootState, onShowBanner }) => {
     const [tab, setTab] = useState<'diagnostics' | 'calibrate'>('diagnostics');
     const [assistantMode, setAssistantMode] =
       useState<AssistantOperationMode>('apply');
@@ -899,16 +903,35 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
     const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
     const activeRegion = useMemo(
-      () => resolveShowbizRegion(state, phone),
-      [state, phone],
+      () => (open ? resolveShowbizRegion(state, phone) : phone.activeRegion || 'us_west_global'),
+      [open, state, phone],
     );
     const fame = useMemo(
-      () => evaluateMainShowbizFame(state, phone),
-      [state, phone],
+      () =>
+        open
+          ? evaluateMainShowbizFame(state, phone)
+          : {
+              tierId: 'rookie' as const,
+              tierLabel: 'Rookie',
+              instaFollowers: phone.creatorStats?.instaFollowers || 0,
+              youtubeSubscribers: phone.creatorStats?.youtubeSubscribers || 0,
+              spotifyMonthlyListeners: phone.creatorStats?.spotifyMonthlyListeners || 0,
+              initialViewsRange: [500, 2000] as [number, number],
+              refreshViewsRange: [200, 1200] as [number, number],
+              likeRate: 0.08,
+              shareRate: 0.02,
+              canEnterTopTrending: false,
+              maxMainTrendingRank: 99,
+              canEnterYoutubeTop100: false,
+              canEnterBillboardTop100: false,
+              regionLabel: '',
+              reasons: [] as string[],
+            },
+      [open, state, phone],
     );
     const diagnostics = useMemo(
-      () => runShowbizDiagnostics(state, phone),
-      [state, phone],
+      () => (open ? runShowbizDiagnostics(state, phone) : []),
+      [open, state, phone],
     );
 
     const [selectedRegion, setSelectedRegion] =
@@ -989,13 +1012,39 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
       }
       let restoredLabel = snap.label;
       let revertedDiffs = snap.diffs || [];
-      onUpdatePhone((prev) => {
-        const res = restoreAssistantUndoSnapshot(prev);
-        if (!res.ok) return prev;
-        restoredLabel = res.snapshotLabel;
-        revertedDiffs = res.restoredDiffs;
-        return normalizeShowbizPhoneState(res.restoredPhone);
-      });
+      if (onApplyRootState) {
+        onApplyRootState((prevRoot) => {
+          const prevPhone = prevRoot.showbizPhone || phone;
+          const res = restoreAssistantUndoSnapshot(prevPhone);
+          if (!res.ok) return prevRoot;
+          restoredLabel = res.snapshotLabel;
+          revertedDiffs = res.restoredDiffs;
+          const nextPhone = normalizeShowbizPhoneState(res.restoredPhone);
+          const rootPatch = res.restoredRootPatch;
+          return {
+            ...prevRoot,
+            ...(rootPatch?.player ? { player: rootPatch.player } : {}),
+            ...(rootPatch?.world ? { world: rootPatch.world } : {}),
+            ...(rootPatch?.memory
+              ? {
+                  memory: {
+                    ...prevRoot.memory,
+                    ...rootPatch.memory,
+                  },
+                }
+              : {}),
+            showbizPhone: nextPhone,
+          };
+        }, 'fix_assistant_undo');
+      } else {
+        onUpdatePhone((prev) => {
+          const res = restoreAssistantUndoSnapshot(prev);
+          if (!res.ok) return prev;
+          restoredLabel = res.snapshotLabel;
+          revertedDiffs = res.restoredDiffs;
+          return normalizeShowbizPhoneState(res.restoredPhone);
+        });
+      }
       if (!silentChat) {
         appendPersistedChatMessages([
           {
@@ -2051,6 +2100,7 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
                 prev,
                 summaryLabel,
                 diffs.length > 0 ? diffs.slice(0, 12) : [summaryLabel],
+                state,
               )
             : prev.assistantUndoSnapshot;
 
@@ -2080,17 +2130,54 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
           };
         };
 
-        // Gọi trực tiếp onUpdatePhone và đọc lại chính object đã chuẩn hóa & lưu vào state gốc
+        // Gọi trực tiếp onApplyRootState (ưu tiên ghi thẳng vào ArkState gốc + đồng bộ tiền mặt Player + flush persistence ngay)
         let committedMeta: ReturnType<typeof computePatchedPhone> | null = null;
         let committedPhone: ShowbizPhoneState | null = null;
 
-        onUpdatePhone((prev) => {
-          const computed = computePatchedPhone(prev);
-          const normalized = normalizeShowbizPhoneState(computed.finalPhone);
-          committedMeta = computed;
-          committedPhone = normalized;
-          return normalized;
-        });
+        if (onApplyRootState) {
+          onApplyRootState((prevRoot) => {
+            const prevPhone = prevRoot.showbizPhone || phone;
+            const computed = computePatchedPhone(prevPhone);
+            const normalized = normalizeShowbizPhoneState(computed.finalPhone);
+            committedMeta = computed;
+            committedPhone = normalized;
+
+            // Đồng bộ ngược số dư cá nhân từ Fix Assistant vào state gốc player.assets.cashUsd nếu có chỉnh tài chính
+            const didFinanceEdit = computed.executedStructuredActions.includes('SET_FINANCE');
+            const nextPersonalUsd = normalized.economy?.personalBalanceUsd;
+            const nextPlayer =
+              didFinanceEdit &&
+              typeof nextPersonalUsd === 'number' &&
+              Number.isFinite(nextPersonalUsd)
+                ? {
+                    ...prevRoot.player,
+                    assets: {
+                      ...(prevRoot.player.assets || {
+                        cashUsd: 0,
+                        realEstate: [],
+                        garage: [],
+                        equipmentCatalog: [],
+                      }),
+                      cashUsd: nextPersonalUsd,
+                    },
+                  }
+                : prevRoot.player;
+
+            return {
+              ...prevRoot,
+              player: nextPlayer,
+              showbizPhone: normalized,
+            };
+          }, 'fix_assistant_direct');
+        } else {
+          onUpdatePhone((prev) => {
+            const computed = computePatchedPhone(prev);
+            const normalized = normalizeShowbizPhoneState(computed.finalPhone);
+            committedMeta = computed;
+            committedPhone = normalized;
+            return normalized;
+          });
+        }
 
         // Dự phòng nếu môi trường gọi updater bất đồng bộ: chạy qua đúng normalizeShowbizPhoneState
         if (!committedMeta || !committedPhone) {

@@ -288,6 +288,10 @@ export interface ShowbizPhoneMessage {
   seenAt?: number;
   /** Đánh dấu tin nhắn chỉ được Đã xem (Seen) mà không có phản hồi ngay */
   seenOnly?: boolean;
+  /** Mốc thời gian trong game (tổng số phút từ storyClock) tại lúc gửi tin */
+  storyClockMinutes?: number;
+  /** Nhãn ngày/giờ trong game tại lúc gửi tin (VD: "15/06/2025 · 20:15") */
+  storyDateLabel?: string;
 }
 
 export interface ShowbizPhoneGroup {
@@ -359,6 +363,8 @@ export interface ShowbizPhonePost {
   isMc?: boolean;
   content: string;
   imageData?: string;
+  /** Ảnh bìa thumbnail nén siêu nhẹ (~6-14KB) để hiển thị tức thì và giữ nguyên sau khi reload trên mobile */
+  coverThumbData?: string;
   imageCaption?: string;
   imageUpdatedAt?: number;
   locationTag?: string;
@@ -377,6 +383,12 @@ export interface ShowbizPhonePost {
   bridgedToStoryAt?: number;
   /** Đánh dấu bài đăng thuộc nhóm tin đồn / scandal / drama showbiz để hỗ trợ nút Ẩn/Hiện drama */
   isDrama?: boolean;
+  /** Mốc thời gian trong game (tổng số phút từ storyClock) tại lúc đăng */
+  storyClockMinutes?: number;
+  /** Nhãn ngày/giờ trong game (VD: "15/06/2025 · 20:15") */
+  storyDateLabel?: string;
+  /** Khóa ngày trong game dạng YYYY-MM-DD để phát hiện sang ngày mới */
+  storyDayKey?: string;
 }
 
 export type ShowbizWallpaperThemeId =
@@ -418,6 +430,10 @@ export interface ShowbizMusicChartEntry {
   storyNote?: string;
   /** URL ảnh bìa đĩa đơn/album từ iTunes Search API (0 KB, lưu trực tiếp) */
   coverUrl?: string;
+  /** Ảnh bìa thumbnail nén siêu nhẹ cho bài hát tự tạo của Main */
+  coverThumbData?: string;
+  /** Nghệ sĩ kết hợp (ft.) nếu có */
+  featuringArtist?: string;
 }
 
 export type ShowbizMarketAssetKind = 'stock' | 'crypto';
@@ -567,6 +583,14 @@ export interface ShowbizStudioWavFile {
   studioNameSnapshot?: string;
   studioValueAtRecordUsd?: number;
   equippedGearNames?: string[];
+  /** Ảnh bìa chính và thumbnail nén nhẹ gắn với file .wav từ Phòng thu */
+  coverAvatarData?: string;
+  coverThumbData?: string;
+  coverDescription?: string;
+  /** Nghệ sĩ góp giọng / kết hợp (ft.) và vai trò/đoạn ft */
+  featuringArtist?: string;
+  featuringRole?: string;
+  linkedContractId?: string;
   releasedToDistro?: boolean;
   releaseId?: string;
   bridgedToStory?: boolean;
@@ -747,6 +771,13 @@ export interface ShowbizContractItem {
   signedAt?: number;
   completedAt?: number;
   lastProgressNote?: string;
+  /** Dữ liệu chuyên biệt cho hợp tác âm nhạc Featuring (ft.) đồng bộ 2 chiều Truyện <-> Phone */
+  featuringArtist?: string;
+  featuringRole?: string;
+  linkedTrackTitle?: string;
+  linkedWavId?: string;
+  linkedReleaseId?: string;
+  sourceOrigin?: 'phone' | 'story' | 'manual';
 }
 
 export interface ShowbizEconomyState {
@@ -801,6 +832,12 @@ export interface ShowbizEconomyState {
   lastChartSummary?: string;
   lastFullShowbizSyncAt?: number;
   lastFullShowbizSyncSummary?: string;
+  /** Nhịp giãn lời mời hợp đồng & nghệ sĩ lớn để Main có thời gian nghỉ ngơi/đời thường */
+  lastAutoOfferTurnCount?: number;
+  lastAutoOfferClockMinutes?: number;
+  lastBigArtistOfferClockMinutes?: number;
+  bigArtistOffersWindowClockMinutes?: number[];
+  restModeUntilClockMinutes?: number;
 }
 
 export type ShowbizTrendingCategory =
@@ -928,6 +965,9 @@ export interface ShowbizSpotifyChartEntry {
   storyNote?: string;
   /** URL ảnh bìa đĩa đơn/album từ iTunes Search API (0 KB, lưu trực tiếp) */
   coverUrl?: string;
+  /** Thumbnail nén nhẹ cho bài hát của Main / Story */
+  coverThumbData?: string;
+  featuringArtist?: string;
 }
 
 export interface ShowbizSpotifyPlaylistTrack {
@@ -964,6 +1004,15 @@ export interface ShowbizDistributionRecord {
   estimatedRoyaltyUsd: number;
   region: ShowbizRegionId;
   coverAvatarData?: string;
+  /** Ảnh bìa thumbnail nén nhẹ đi kèm để giữ ổn định khi reload mobile */
+  coverThumbData?: string;
+  /** Mô tả thực tế của ảnh bìa để đồng bộ sang truyện và cắt cảnh NPC */
+  coverDescription?: string;
+  /** Thông tin nghệ sĩ ft. (nếu là bài hát kết hợp) */
+  featuringArtist?: string;
+  featuringRole?: string;
+  /** Toàn bộ lời bài hát (Full Lyrics) lưu kèm bản ghi Distro */
+  lyrics?: string;
   /** Số lượng ca khúc (đối với EP / Mini Album) */
   trackCount?: number;
   /** File .wav nguồn từ Phòng thu Studio (nếu phát hành từ file Studio) */
@@ -1036,6 +1085,13 @@ export interface ShowbizMusicRelease {
   syncedNewsMilestones?: string[];
   /** Ảnh bìa dạng avatar thu gọn lưu riêng trong danh sách nhạc của Main — không bị dọn khi dọn ảnh tạm màn Truyện */
   coverAvatarData?: string;
+  /** Ảnh bìa thumbnail nén siêu nhẹ (~6-14KB) giúp reload mượt và không mất ảnh bìa trên mobile */
+  coverThumbData?: string;
+  /** Mô tả thực tế của ảnh bìa để AI kể chuyện và NPC cắt cảnh mô tả chính xác, không bịa */
+  coverDescription?: string;
+  /** Nghệ sĩ góp giọng / kết hợp (ft.) và vai trò (verse/hook/bridge/producer) */
+  featuringArtist?: string;
+  featuringRole?: string;
   /** Prompt tạo ảnh bìa do AI viết (nếu có) */
   coverPrompt?: string;
   viewsCount: number;
@@ -1077,6 +1133,12 @@ export interface ShowbizNewsArticle {
   isBreaking?: boolean;
   createdAt: number;
   bridgedToStoryAt?: number;
+  /** Mốc thời gian trong game (tổng số phút từ storyClock) tại lúc xuất bản */
+  storyClockMinutes?: number;
+  /** Nhãn ngày/giờ trong game khi bài báo ra mắt */
+  storyDateLabel?: string;
+  /** Khóa ngày trong game dạng YYYY-MM-DD */
+  storyDayKey?: string;
 }
 
 export interface ShowbizCreatorStats {
@@ -1157,6 +1219,9 @@ export interface ShowbizPhoneState {
   /** BXH Sub YouTube 1–100 bám đúng khu vực/môi trường (nghệ sĩ, nhãn đĩa, vlogger, streamer...), không ưu tiên slot cho Main */
   youtubeSubLeaderboard?: ShowbizYoutubeChannelEntry[];
   lastYoutubeBoardUpdatedAt?: number;
+  /** BXH Top 100 Instagram Followers ổn định (bao gồm nghệ sĩ, người nổi tiếng & giới truyền thông/báo chí/host) */
+  instagramTop100?: ShowbizInstagramRankEntry[];
+  lastInstagramBoardUpdatedAt?: number;
   /** Dữ liệu ứng dụng Spotify với các BXH 1–100 thực tế (Global, Regional, Viral, Genre) */
   spotifyCharts?: Record<ShowbizSpotifyChartId, ShowbizSpotifyChartEntry[]>;
   lastSpotifyUpdatedAt?: number;
@@ -1185,6 +1250,76 @@ export interface ShowbizPhoneState {
   customMcAvatarData?: string;
   /** Kho ảnh đại diện nghệ sĩ/NPC dạng URL siêu nhẹ (Wikipedia/iTunes 0KB) hoặc ảnh upload nén 128x128 (key: tên chuẩn hóa) */
   artistAvatarUrls?: Record<string, string>;
+  /** Dấu mốc đồng bộ 2 chiều với cốt truyện chính (ngày/giờ, địa điểm hiện tại, sự kiện từ Phone -> Truyện) */
+  lastSyncedStoryDayKey?: string;
+  lastSyncedStoryClockMinutes?: number;
+  lastSyncedStoryLocation?: string;
+  recentPhoneToStoryEvents?: ShowbizPhoneToStoryEvent[];
+  /** Hệ thống theo dõi tình trạng hẹn hò, tin đồn & kết hôn của nghệ sĩ top / người nổi tiếng trên MXH */
+  celebrityRelationships?: ShowbizCelebrityRelationshipRecord[];
+  lastCelebrityRelationshipDayKey?: string;
+  seenCelebrityGossipKeys?: string[];
+  /** Số phiên bản state tăng dần để chống ghi đè ngược khi reload trên mobile */
+  stateRevision?: number;
+}
+
+export type ShowbizInstagramAccountCategory =
+  | 'artist'
+  | 'media_outlet'
+  | 'journalist_host'
+  | 'actor'
+  | 'athlete'
+  | 'creator_fashion';
+
+export interface ShowbizInstagramRankEntry {
+  id: string;
+  rank: number;
+  name: string;
+  handle: string;
+  category: ShowbizInstagramAccountCategory;
+  categoryLabel: string;
+  roleNote?: string;
+  followers: number;
+  verified?: boolean;
+  isMain?: boolean;
+  isStoryNpc?: boolean;
+  avatarData?: string;
+  countryOrMarket?: string;
+}
+
+export type ShowbizCelebrityRelationshipStatus =
+  | 'public_dating'
+  | 'rumored_dating'
+  | 'married_engaged'
+  | 'single_private';
+
+export interface ShowbizCelebrityRelationshipRecord {
+  id: string;
+  artistName: string;
+  artistHandle?: string;
+  artistRole?: string;
+  partnerName?: string;
+  partnerRole?: string;
+  status: ShowbizCelebrityRelationshipStatus;
+  statusLabel: string;
+  headline: string;
+  detail: string;
+  sourceOrigin: 'story' | 'showbiz_roster' | 'chart_ecosystem' | 'manual';
+  storyDayKey?: string;
+  storyDateLabel?: string;
+  storyClockMinutes?: number;
+  updatedAt: number;
+  linkedPostId?: string;
+  isBreakingToday?: boolean;
+}
+
+export interface ShowbizPhoneToStoryEvent {
+  id: string;
+  kind: 'contract' | 'music' | 'billboard' | 'social' | 'news' | 'dm' | 'studio';
+  summary: string;
+  storyDateLabel?: string;
+  storyClockMinutes?: number;
+  createdAt: number;
 }
 
 export interface ShowbizAssistantUndoSnapshot {
@@ -1193,6 +1328,8 @@ export interface ShowbizAssistantUndoSnapshot {
   label: string;
   diffs: string[];
   snapshotJson: string;
+  /** Snapshot phần state gốc của truyện (player/world/memory/NPC) trước lần can thiệp trực tiếp */
+  rootStateSnapshotJson?: string;
 }
 
 export interface ReferenceComparisonResult {

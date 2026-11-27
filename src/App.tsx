@@ -162,6 +162,7 @@ import {
   downloadImageSource,
   getActiveCompanionFromState,
   getStoryBoundCompanionFromState,
+  hasSubstantialShowbizPhoneData,
   loadAutoSaveFromIndexedDb,
   loadBackupTrackingMeta,
   loadBackupTrackingMetaFromIndexedDb,
@@ -169,6 +170,7 @@ import {
   LYRIC_PERFORMANCE_MODULE,
   LYRIC_PERFORMANCE_MODULE_ID,
   markBackupDownloaded,
+  mergeShowbizPhoneSafely,
   normalizeCompanionProfile,
   normalizeMemoryConfig,
   normalizePortraitBank,
@@ -193,6 +195,10 @@ import {
   getShowbizMcProfile,
   remapShowbizPhoneContactIds,
 } from './utils/showbizPhone';
+import {
+  detectAndAttachPhoneToStoryEvents,
+  syncShowbizPhoneWithStoryClockAndState,
+} from './utils/showbizSyncEngine';
 import {
   extractPersistableSampleImages,
   mergeUserSampleImages,
@@ -493,6 +499,8 @@ export default function App() {
   const persistDirtyRef = useRef<boolean>(false);
   const lastPersistedFieldsRef = useRef<unknown[] | null>(null);
   const userMutatedBeforeRestoreRef = useRef<boolean>(false);
+  const idbHydrationSettledRef = useRef<boolean>(false);
+  const [idbHydrationSettled, setIdbHydrationSettled] = useState<boolean>(false);
   const lastQuotaWarnRef = useRef<boolean>(false);
   const quickMenuRef = useRef<HTMLDivElement>(null);
   const saveFileInputRef = useRef<HTMLInputElement>(null);
@@ -941,221 +949,278 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      await requestPersistentStorage();
+      try {
+        await requestPersistentStorage();
 
-      const [idbRecord, idbBackupMeta] = await Promise.all([
-        loadAutoSaveFromIndexedDb(),
-        loadBackupTrackingMetaFromIndexedDb(),
-      ]);
-      if (cancelled) return;
+        const [idbRecord, idbBackupMeta] = await Promise.all([
+          loadAutoSaveFromIndexedDb(),
+          loadBackupTrackingMetaFromIndexedDb(),
+        ]);
+        if (cancelled) return;
 
-      if (idbBackupMeta) {
-        setBackupMeta((prev) =>
-          (idbBackupMeta.lastBackupAt || 0) > (prev.lastBackupAt || 0)
-            ? idbBackupMeta
-            : prev,
-        );
-      }
-
-      const initMeta = initialLoadRef.current;
-      const localState = stateRef.current;
-      const localSavedAt = initMeta?.savedAt || 0;
-      const localTurns = localState.turns.length;
-      const localSlots = localState.slots.length;
-      const localHasData =
-        localTurns > 0 ||
-        localSlots > 0 ||
-        Object.keys(localState.companionStories || {}).length > 0;
-
-      let effectiveState = localState;
-      let restoredMessage = '';
-
-      if (idbRecord && !userMutatedBeforeRestoreRef.current) {
-        const idbHasData =
-          idbRecord.turnCount > 0 ||
-          idbRecord.slotCount > 0 ||
-          Object.keys(idbRecord.state.companionStories || {}).length > 0 ||
-          idbRecord.state.activeView !== 'lobby';
-        const localIsSlimTieredCache = Boolean(initMeta?.isTieredLocalCache);
-        const shouldRestoreFromIdb =
-          localIsSlimTieredCache ||
-          (!localHasData && idbHasData) ||
-          (idbHasData &&
-            (idbRecord.savedAt > localSavedAt ||
-              idbRecord.turnCount > localTurns ||
-              idbRecord.slotCount > localSlots));
-
-        if (shouldRestoreFromIdb) {
-          const restoredActiveView: ViewName =
-            idbRecord.state.turns.length > 0 &&
-            (idbRecord.state.activeView === 'chat' ||
-              idbRecord.restoredChatView ||
-              (!localHasData && idbRecord.state.activeView === 'lobby'))
-              ? 'chat'
-              : idbRecord.state.activeView;
-          const restored: ArkState = {
-            ...idbRecord.state,
-            activeView: restoredActiveView,
-            currentPage: clampPageIndex(
-              idbRecord.state.currentPage,
-              idbRecord.state.turns.length,
-            ),
-          };
-          effectiveState = restored;
-          activeStoryCompanionIdRef.current =
-            restored.activeStoryCompanionId ?? null;
-          stateRef.current = restored;
-          setState(restored);
-          if (restored.turns.length > 0) {
-            setHasOpenedStory(true);
-          }
-          setAutoSaveStatus({
-            lastSavedAt: idbRecord.savedAt,
-            lastReason: idbRecord.reason || 'auto_restore_idb',
-            backend: initMeta?.hadRawData ? 'idb+ls' : 'idb',
-            turnCount: restored.turns.length,
-            worldName: restored.world?.name || '',
-            tiered: Boolean(idbRecord.isTiered || localIsSlimTieredCache),
-          });
-          if (!localIsSlimTieredCache) {
-            flushPersistNow(restored, 'auto_restore_idb');
-            restoredMessage =
-              restored.activeView === 'chat' && restored.turns.length > 0
-                ? `Đã tự động khôi phục phiên gần nhất (Trang ${restored.currentPage + 1}/${restored.turns.length}) từ IndexedDB.`
-                : restored.turns.length > 0
-                  ? `Đã tự động khôi phục phiên gần nhất (${restored.turns.length} lượt) từ IndexedDB.`
-                  : `Đã tự động khôi phục dữ liệu gần nhất (${restored.slots.length} slot) từ IndexedDB.`;
-          } else if (restored.activeView === 'chat' && restored.turns.length > 0) {
-            restoredMessage = `Đã tự động khôi phục phiên đang đọc (Trang ${restored.currentPage + 1}/${restored.turns.length}) từ Auto-Save.`;
-          } else if (restored.turns.length > 0) {
-            restoredMessage = `Đã tự động nạp lại phiên gần nhất (${restored.turns.length} lượt) từ Auto-Save.`;
-          }
-        }
-      }
-
-      // Fallback Auto-Restore: if active session turns are empty on reload but saved Slots exist,
-      // automatically hydrate the most recent Slot into the active session instead of an empty screen.
-      if (
-        !userMutatedBeforeRestoreRef.current &&
-        effectiveState.turns.length === 0 &&
-        effectiveState.slots.length > 0
-      ) {
-        const sortedSlots = [...effectiveState.slots].sort((a, b) => {
-          const ta = a.savedAt ? Date.parse(a.savedAt) || 0 : 0;
-          const tb = b.savedAt ? Date.parse(b.savedAt) || 0 : 0;
-          return tb - ta;
-        });
-        const newestSlot = sortedSlots.find(
-          (slot) => Array.isArray(slot.turns) && slot.turns.length > 0,
-        );
-        if (newestSlot) {
-          const loadedTurns = ensureUniqueTurnIds(
-            deepCloneSafe(newestSlot.turns || []),
+        if (idbBackupMeta) {
+          setBackupMeta((prev) =>
+            (idbBackupMeta.lastBackupAt || 0) > (prev.lastBackupAt || 0)
+              ? idbBackupMeta
+              : prev,
           );
-          const nextPlayer: PlayerInfo = newestSlot.player
-            ? { ...newestSlot.player }
-            : effectiveState.player;
-          const nextWorld: WorldInfo = newestSlot.world
-            ? { ...newestSlot.world }
-            : effectiveState.world;
-          const nextMemory = newestSlot.memory
-            ? normalizeMemoryConfig(newestSlot.memory)
-            : createDefaultMemoryConfig({
-                enabled: effectiveState.memory?.enabled,
-                autoMemory: effectiveState.memory?.autoMemory,
-                autoStateTracker: effectiveState.memory?.autoStateTracker,
-                autoRollingSummary: effectiveState.memory?.autoRollingSummary,
-              });
-          const restoredBoundId =
-            typeof newestSlot.activeStoryCompanionId === 'string' &&
-            effectiveState.companions.some(
-              (c) => c.id === newestSlot.activeStoryCompanionId,
-            )
-              ? newestSlot.activeStoryCompanionId
-              : null;
-          const slotComp =
-            newestSlot.companionSnapshot ||
-            (restoredBoundId
-              ? effectiveState.companions.find((c) => c.id === restoredBoundId)
-              : undefined);
-          const nextPortraits = newestSlot.portraitBank
-            ? cleanJunkPortraitsFromBank(
-                normalizePortraitBank(newestSlot.portraitBank),
-                slotComp,
-                nextPlayer.name,
-                buildCultivationNonNpcKeys(nextMemory.cultivation),
-              ).bank
-            : syncPortraitBankWithCompanion(
-                createDefaultPortraitBank({
-                  autoGenerateOnAppear:
-                    effectiveState.portraitBank?.autoGenerateOnAppear,
-                  maxAutoPerTurn: effectiveState.portraitBank?.maxAutoPerTurn,
-                  includeMcAuto: effectiveState.portraitBank?.includeMcAuto,
-                }),
-                slotComp,
-                nextPlayer.name,
-                nextMemory.storyClock,
-              );
-          const nextPhone = newestSlot.showbizPhone
-            ? normalizeShowbizPhoneState(newestSlot.showbizPhone)
-            : createDefaultShowbizPhoneState();
-          const hydratedFromSlot: ArkState = {
-            ...effectiveState,
-            turns: loadedTurns,
-            currentPage: Math.max(0, loadedTurns.length - 1),
-            player: nextPlayer,
-            world: nextWorld,
-            memory: nextMemory,
-            portraitBank: nextPortraits,
-            showbizPhone: nextPhone,
-            context: newestSlot.context
-              ? { ...effectiveState.context, ...newestSlot.context }
-              : effectiveState.context,
-            tawaPreset: newestSlot.tawaPreset
-              ? normalizeTawaPreset(newestSlot.tawaPreset, effectiveState.tawaPreset)
-              : effectiveState.tawaPreset,
-            activeStoryCompanionId: restoredBoundId,
-            activeSlotId: newestSlot.id || null,
-            activeView: 'chat',
-          };
-          effectiveState = hydratedFromSlot;
-          activeStoryCompanionIdRef.current = restoredBoundId;
-          stateRef.current = hydratedFromSlot;
-          setState(hydratedFromSlot);
-          setHasOpenedStory(true);
-          flushPersistNow(hydratedFromSlot, 'auto_restore_slot');
-          restoredMessage = `Đã tự động nạp lại Slot gần nhất "${newestSlot.name || 'Save'}" (${loadedTurns.length} lượt).`;
         }
-      } else if (!restoredMessage && localHasData) {
-        // Seed / sync IndexedDB auto-save mirror on startup when localStorage already has the session
-        void saveAutoSaveToIndexedDb(effectiveState, 'startup_sync').then(
-          (res) => {
-            if (!cancelled && res.ok) {
-              setAutoSaveStatus((prev) => ({
-                ...prev,
-                lastSavedAt: prev.lastSavedAt || res.savedAt,
-                backend: prev.backend === 'ls' ? 'idb+ls' : prev.backend,
-              }));
-            }
-          },
+
+        const initMeta = initialLoadRef.current;
+        const localState = stateRef.current;
+        const localSavedAt = initMeta?.savedAt || 0;
+        const localTurns = localState.turns.length;
+        const localSlots = localState.slots.length;
+        const localHasData =
+          localTurns > 0 ||
+          localSlots > 0 ||
+          Object.keys(localState.companionStories || {}).length > 0;
+        const localHasRichPhone = hasSubstantialShowbizPhoneData(
+          localState.showbizPhone,
         );
-        if (initMeta?.restoredChatView && effectiveState.turns.length > 0) {
-          restoredMessage = `Đã tự động khôi phục phiên đang đọc (Trang ${effectiveState.currentPage + 1}/${effectiveState.turns.length}).`;
+        const idbHasRichPhone = hasSubstantialShowbizPhoneData(
+          idbRecord?.state?.showbizPhone,
+        );
+
+        let effectiveState = localState;
+        let restoredMessage = '';
+
+        if (idbRecord && !userMutatedBeforeRestoreRef.current) {
+          const idbHasData =
+            idbRecord.turnCount > 0 ||
+            idbRecord.slotCount > 0 ||
+            Object.keys(idbRecord.state.companionStories || {}).length > 0 ||
+            idbHasRichPhone ||
+            idbRecord.state.activeView !== 'lobby';
+          const localIsSlimTieredCache = Boolean(initMeta?.isTieredLocalCache);
+          const shouldRestoreFromIdb =
+            localIsSlimTieredCache ||
+            (!localHasData && idbHasData) ||
+            (!localHasRichPhone && idbHasRichPhone) ||
+            (idbHasData &&
+              (idbRecord.savedAt > localSavedAt ||
+                idbRecord.turnCount > localTurns ||
+                idbRecord.slotCount > localSlots));
+
+          if (shouldRestoreFromIdb) {
+            const restoredActiveView: ViewName =
+              idbRecord.state.turns.length > 0 &&
+              (idbRecord.state.activeView === 'chat' ||
+                idbRecord.restoredChatView ||
+                (!localHasData && idbRecord.state.activeView === 'lobby'))
+                ? 'chat'
+                : idbRecord.state.activeView;
+            const mergedPhone = mergeShowbizPhoneSafely(
+              idbRecord.state.showbizPhone,
+              localState.showbizPhone,
+            );
+            const mergedCompPhones = {
+              ...(localState.companionPhones || {}),
+              ...(idbRecord.state.companionPhones || {}),
+            };
+            const restored: ArkState = {
+              ...idbRecord.state,
+              showbizPhone: mergedPhone,
+              companionPhones: mergedCompPhones,
+              activeView: restoredActiveView,
+              currentPage: clampPageIndex(
+                idbRecord.state.currentPage,
+                idbRecord.state.turns.length,
+              ),
+            };
+            effectiveState = restored;
+            activeStoryCompanionIdRef.current =
+              restored.activeStoryCompanionId ?? null;
+            stateRef.current = restored;
+            setState(restored);
+            if (restored.turns.length > 0) {
+              setHasOpenedStory(true);
+            }
+            setAutoSaveStatus({
+              lastSavedAt: idbRecord.savedAt,
+              lastReason: idbRecord.reason || 'auto_restore_idb',
+              backend: initMeta?.hadRawData ? 'idb+ls' : 'idb',
+              turnCount: restored.turns.length,
+              worldName: restored.world?.name || '',
+              tiered: Boolean(idbRecord.isTiered || localIsSlimTieredCache),
+            });
+            if (!localIsSlimTieredCache) {
+              flushPersistNow(restored, 'auto_restore_idb');
+              restoredMessage =
+                restored.activeView === 'chat' && restored.turns.length > 0
+                  ? `Đã tự động khôi phục phiên gần nhất (Trang ${restored.currentPage + 1}/${restored.turns.length}) từ IndexedDB.`
+                  : restored.turns.length > 0
+                    ? `Đã tự động khôi phục phiên gần nhất (${restored.turns.length} lượt) từ IndexedDB.`
+                    : `Đã tự động khôi phục dữ liệu gần nhất (${restored.slots.length} slot) từ IndexedDB.`;
+            } else if (restored.activeView === 'chat' && restored.turns.length > 0) {
+              restoredMessage = `Đã tự động khôi phục phiên đang đọc (Trang ${restored.currentPage + 1}/${restored.turns.length}) từ Auto-Save.`;
+            } else if (restored.turns.length > 0) {
+              restoredMessage = `Đã tự động nạp lại phiên gần nhất (${restored.turns.length} lượt) từ Auto-Save.`;
+            }
+          }
+        } else if (idbRecord && idbHasRichPhone) {
+          // Even if a mount-time mutation fired before IDB resolved, never lose richer Showbiz Phone data from IndexedDB
+          const mergedPhone = mergeShowbizPhoneSafely(
+            idbRecord.state.showbizPhone,
+            localState.showbizPhone,
+          );
+          if (mergedPhone !== localState.showbizPhone) {
+            const patched: ArkState = {
+              ...localState,
+              showbizPhone: mergedPhone,
+              companionPhones: {
+                ...(idbRecord.state.companionPhones || {}),
+                ...(localState.companionPhones || {}),
+              },
+            };
+            effectiveState = patched;
+            stateRef.current = patched;
+            setState((prev) => ({
+              ...prev,
+              showbizPhone: mergeShowbizPhoneSafely(
+                mergedPhone,
+                prev.showbizPhone,
+              ),
+              companionPhones: {
+                ...(idbRecord.state.companionPhones || {}),
+                ...(prev.companionPhones || {}),
+              },
+            }));
+          }
         }
-      }
 
-      if (restoredMessage && !cancelled) {
-        showBanner(restoredMessage);
-      }
+        // Fallback Auto-Restore: if active session turns are empty on reload but saved Slots exist,
+        // automatically hydrate the most recent Slot into the active session instead of an empty screen.
+        if (
+          !userMutatedBeforeRestoreRef.current &&
+          effectiveState.turns.length === 0 &&
+          effectiveState.slots.length > 0
+        ) {
+          const sortedSlots = [...effectiveState.slots].sort((a, b) => {
+            const ta = a.savedAt ? Date.parse(a.savedAt) || 0 : 0;
+            const tb = b.savedAt ? Date.parse(b.savedAt) || 0 : 0;
+            return tb - ta;
+          });
+          const newestSlot = sortedSlots.find(
+            (slot) => Array.isArray(slot.turns) && slot.turns.length > 0,
+          );
+          if (newestSlot) {
+            const loadedTurns = ensureUniqueTurnIds(
+              deepCloneSafe(newestSlot.turns || []),
+            );
+            const nextPlayer: PlayerInfo = newestSlot.player
+              ? { ...newestSlot.player }
+              : effectiveState.player;
+            const nextWorld: WorldInfo = newestSlot.world
+              ? { ...newestSlot.world }
+              : effectiveState.world;
+            const nextMemory = newestSlot.memory
+              ? normalizeMemoryConfig(newestSlot.memory)
+              : createDefaultMemoryConfig({
+                  enabled: effectiveState.memory?.enabled,
+                  autoMemory: effectiveState.memory?.autoMemory,
+                  autoStateTracker: effectiveState.memory?.autoStateTracker,
+                  autoRollingSummary: effectiveState.memory?.autoRollingSummary,
+                });
+            const restoredBoundId =
+              typeof newestSlot.activeStoryCompanionId === 'string' &&
+              effectiveState.companions.some(
+                (c) => c.id === newestSlot.activeStoryCompanionId,
+              )
+                ? newestSlot.activeStoryCompanionId
+                : null;
+            const slotComp =
+              newestSlot.companionSnapshot ||
+              (restoredBoundId
+                ? effectiveState.companions.find((c) => c.id === restoredBoundId)
+                : undefined);
+            const nextPortraits = newestSlot.portraitBank
+              ? cleanJunkPortraitsFromBank(
+                  normalizePortraitBank(newestSlot.portraitBank),
+                  slotComp,
+                  nextPlayer.name,
+                  buildCultivationNonNpcKeys(nextMemory.cultivation),
+                ).bank
+              : syncPortraitBankWithCompanion(
+                  createDefaultPortraitBank({
+                    autoGenerateOnAppear:
+                      effectiveState.portraitBank?.autoGenerateOnAppear,
+                    maxAutoPerTurn: effectiveState.portraitBank?.maxAutoPerTurn,
+                    includeMcAuto: effectiveState.portraitBank?.includeMcAuto,
+                  }),
+                  slotComp,
+                  nextPlayer.name,
+                  nextMemory.storyClock,
+                );
+            const nextPhone = mergeShowbizPhoneSafely(
+              newestSlot.showbizPhone
+                ? normalizeShowbizPhoneState(newestSlot.showbizPhone)
+                : undefined,
+              effectiveState.showbizPhone,
+            );
+            const hydratedFromSlot: ArkState = {
+              ...effectiveState,
+              turns: loadedTurns,
+              currentPage: Math.max(0, loadedTurns.length - 1),
+              player: nextPlayer,
+              world: nextWorld,
+              memory: nextMemory,
+              portraitBank: nextPortraits,
+              showbizPhone: nextPhone,
+              context: newestSlot.context
+                ? { ...effectiveState.context, ...newestSlot.context }
+                : effectiveState.context,
+              tawaPreset: newestSlot.tawaPreset
+                ? normalizeTawaPreset(newestSlot.tawaPreset, effectiveState.tawaPreset)
+                : effectiveState.tawaPreset,
+              activeStoryCompanionId: restoredBoundId,
+              activeSlotId: newestSlot.id || null,
+              activeView: 'chat',
+            };
+            effectiveState = hydratedFromSlot;
+            activeStoryCompanionIdRef.current = restoredBoundId;
+            stateRef.current = hydratedFromSlot;
+            setState(hydratedFromSlot);
+            setHasOpenedStory(true);
+            flushPersistNow(hydratedFromSlot, 'auto_restore_slot');
+            restoredMessage = `Đã tự động nạp lại Slot gần nhất "${newestSlot.name || 'Save'}" (${loadedTurns.length} lượt).`;
+          }
+        } else if (!restoredMessage && localHasData) {
+          // Seed / sync IndexedDB auto-save mirror on startup when localStorage already has the session
+          void saveAutoSaveToIndexedDb(effectiveState, 'startup_sync').then(
+            (res) => {
+              if (!cancelled && res.ok) {
+                setAutoSaveStatus((prev) => ({
+                  ...prev,
+                  lastSavedAt: prev.lastSavedAt || res.savedAt,
+                  backend: prev.backend === 'ls' ? 'idb+ls' : prev.backend,
+                }));
+              }
+            },
+          );
+          if (initMeta?.restoredChatView && effectiveState.turns.length > 0) {
+            restoredMessage = `Đã tự động khôi phục phiên đang đọc (Trang ${effectiveState.currentPage + 1}/${effectiveState.turns.length}).`;
+          }
+        }
 
-      const health = await detectStorageHealth({
-        hadLocalStorageData: Boolean(initMeta?.hadRawData),
-        hadIdbAutoSave: Boolean(idbRecord),
-        quotaWarning: lastQuotaWarnRef.current,
-        tieredActive: Boolean(idbRecord?.isTiered || initMeta?.isTieredLocalCache),
-      });
-      if (!cancelled) {
-        setStorageHealth(health);
+        if (restoredMessage && !cancelled) {
+          showBanner(restoredMessage);
+        }
+
+        const health = await detectStorageHealth({
+          hadLocalStorageData: Boolean(initMeta?.hadRawData),
+          hadIdbAutoSave: Boolean(idbRecord),
+          quotaWarning: lastQuotaWarnRef.current,
+          tieredActive: Boolean(idbRecord?.isTiered || initMeta?.isTieredLocalCache),
+        });
+        if (!cancelled) {
+          setStorageHealth(health);
+        }
+      } finally {
+        if (!cancelled) {
+          idbHydrationSettledRef.current = true;
+          setIdbHydrationSettled(true);
+        }
       }
     })();
 
@@ -6277,7 +6342,7 @@ export default function App() {
           releaseMedia: false,
         },
       ).turns;
-      const postTurnStateSnapshot: ArkState = {
+      const basePostTurnState: ArkState = {
         ...latest,
         memory: {
           ...(latest.memory || createDefaultMemoryConfig()),
@@ -6286,6 +6351,51 @@ export default function App() {
         },
         turns: updatedTurnsSnapshot,
       };
+      // 2-way Story -> Showbiz Phone sync on every turn commit (handles 24h day rollover, timestamps & daily feed)
+      const storyToPhoneSync = syncShowbizPhoneWithStoryClockAndState(
+        basePostTurnState,
+        basePostTurnState.showbizPhone || createDefaultShowbizPhoneState(),
+      );
+      const compKeyForTurn = activeStoryCompanionIdRef.current || '';
+      const postTurnStateSnapshot: ArkState = storyToPhoneSync.changed
+        ? {
+            ...basePostTurnState,
+            showbizPhone: storyToPhoneSync.nextPhone,
+            companionPhones: compKeyForTurn
+              ? {
+                  ...(basePostTurnState.companionPhones || {}),
+                  [compKeyForTurn]: storyToPhoneSync.nextPhone,
+                }
+              : basePostTurnState.companionPhones || {},
+            slots: basePostTurnState.activeSlotId
+              ? (basePostTurnState.slots || []).map((slot) =>
+                  slot.id === basePostTurnState.activeSlotId
+                    ? { ...slot, showbizPhone: storyToPhoneSync.nextPhone }
+                    : slot,
+                )
+              : basePostTurnState.slots,
+          }
+        : basePostTurnState;
+      if (storyToPhoneSync.changed) {
+        stateRef.current = postTurnStateSnapshot;
+        setState((prev) => ({
+          ...prev,
+          showbizPhone: storyToPhoneSync.nextPhone,
+          companionPhones: compKeyForTurn
+            ? {
+                ...(prev.companionPhones || {}),
+                [compKeyForTurn]: storyToPhoneSync.nextPhone,
+              }
+            : prev.companionPhones || {},
+          slots: prev.activeSlotId
+            ? (prev.slots || []).map((slot) =>
+                slot.id === prev.activeSlotId
+                  ? { ...slot, showbizPhone: storyToPhoneSync.nextPhone }
+                  : slot,
+              )
+            : prev.slots,
+        }));
+      }
       // Immediately persist Auto-Save to IndexedDB + localStorage as soon as a turn completes
       flushPersistNow(postTurnStateSnapshot, 'turn_complete');
 
@@ -8192,7 +8302,12 @@ export default function App() {
             normalizedPhone,
           )
         : null;
-      const nextPhone = twoWay?.phoneChanged ? twoWay.phone : normalizedPhone;
+      const twoWayPhone = twoWay?.phoneChanged ? twoWay.phone : normalizedPhone;
+      const nextPhone = detectAndAttachPhoneToStoryEvents(
+        curPhone,
+        twoWayPhone,
+        curState,
+      );
       const nextPortraitBank = twoWay?.bankChanged
         ? twoWay.portraitBank
         : curState.portraitBank;
@@ -8290,17 +8405,76 @@ export default function App() {
       const isCriticalShowbizMutation =
         curPhone.economy?.contracts !== rawNextPhone.economy?.contracts ||
         curPhone.economy?.eventInvitations !== rawNextPhone.economy?.eventInvitations ||
+        curPhone.economy?.personalBalanceUsd !== rawNextPhone.economy?.personalBalanceUsd ||
+        curPhone.economy?.companyBalanceUsd !== rawNextPhone.economy?.companyBalanceUsd ||
+        curPhone.economy?.billboard !== rawNextPhone.economy?.billboard ||
+        curPhone.economy?.studioWavFiles !== rawNextPhone.economy?.studioWavFiles ||
+        curPhone.economy?.equipmentCatalog !== rawNextPhone.economy?.equipmentCatalog ||
+        curPhone.musicReleases !== rawNextPhone.musicReleases ||
+        curPhone.distributionHistory !== rawNextPhone.distributionHistory ||
+        curPhone.posts !== rawNextPhone.posts ||
+        curPhone.newsArticles !== rawNextPhone.newsArticles ||
+        curPhone.dmThreads !== rawNextPhone.dmThreads ||
         curPhone.blockedShowbizNames !== rawNextPhone.blockedShowbizNames ||
         curPhone.assistantChatHistory !== rawNextPhone.assistantChatHistory ||
+        curPhone.assistantUndoSnapshot !== rawNextPhone.assistantUndoSnapshot ||
+        curPhone.lastMaintenanceRepairAt !== rawNextPhone.lastMaintenanceRepairAt ||
+        curPhone.creatorStats !== rawNextPhone.creatorStats ||
+        curPhone.manualStatsOverride !== rawNextPhone.manualStatsOverride ||
+        curPhone.celebrityRelationships !== rawNextPhone.celebrityRelationships ||
+        curPhone.lastCelebrityRelationshipDayKey !== rawNextPhone.lastCelebrityRelationshipDayKey ||
+        curPhone.instagramTop100 !== rawNextPhone.instagramTop100 ||
         curPhone.contacts.length !== rawNextPhone.contacts.length;
 
-      // Always defer localStorage / IndexedDB serialization off the tap frame so mobile UI responds in <50ms
-      scheduleDeferredPersist(
-        isCriticalShowbizMutation ? 'showbiz_phone_immediate' : 'showbiz_phone_update',
-        isCriticalShowbizMutation ? 90 : 420,
-      );
+      if (isCriticalShowbizMutation) {
+        // Immediately flush contracts, studio .wav/gear, Distro releases, Billboard, MXH, News, DMs & Fix Assistant edits so mobile reload never drops them
+        flushPersistNow(nextSnapshot, 'showbiz_phone_critical');
+        return;
+      }
+
+      // Defer lightweight non-critical UI metadata writes off the tap frame
+      scheduleDeferredPersist('showbiz_phone_update', 420);
     },
-    [scheduleDeferredPersist],
+    [flushPersistNow, scheduleDeferredPersist],
+  );
+
+  const handleApplyFixAssistantRootState = useCallback(
+    (updater: (prev: ArkState) => ArkState, reason = 'fix_assistant_direct') => {
+      const curState = stateRef.current;
+      const rawNext = updater(curState);
+      if (rawNext === curState) return;
+      const normalizedPhone = normalizeShowbizPhoneState(
+        rawNext.showbizPhone || curState.showbizPhone || createDefaultShowbizPhoneState(),
+      );
+      const compKey = activeStoryCompanionIdRef.current || '';
+      const nextCompPhones = compKey
+        ? { ...(rawNext.companionPhones || {}), [compKey]: normalizedPhone }
+        : rawNext.companionPhones || {};
+      const nextSlots = rawNext.activeSlotId
+        ? (rawNext.slots || []).map((slot) =>
+            slot.id === rawNext.activeSlotId
+              ? {
+                  ...slot,
+                  showbizPhone: normalizedPhone,
+                  player: rawNext.player,
+                  world: rawNext.world,
+                  memory: rawNext.memory,
+                }
+              : slot,
+          )
+        : rawNext.slots;
+      const nextSnapshot: ArkState = {
+        ...rawNext,
+        showbizPhone: normalizedPhone,
+        companionPhones: nextCompPhones,
+        slots: nextSlots,
+      };
+      stateRef.current = nextSnapshot;
+      setState(nextSnapshot);
+      // Persist immediately to localStorage + IndexedDB so closing modal / reloading never reverts direct fixes
+      flushPersistNow(nextSnapshot, reason);
+    },
+    [flushPersistNow],
   );
 
   const handleUpdateShowbizPhoneAiConfig = useCallback(
@@ -9704,8 +9878,10 @@ export default function App() {
                   isQuickBackingUp={isQuickBackingUp}
                   onQuickBackup={handleQuickBackupAction}
                   onDismissBackupReminder={undefined}
+                  isHydrated={idbHydrationSettled}
                   onUpdateShowbizPhone={handleUpdateShowbizPhone}
                   onUpdateShowbizPhoneAiConfig={handleUpdateShowbizPhoneAiConfig}
+                  onApplyRootState={handleApplyFixAssistantRootState}
                 />
             )}
 

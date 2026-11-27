@@ -86,8 +86,8 @@ import {
   VEHICLE_TYPE_OPTIONS,
   getVehicleTypeLabel,
 } from '../utils/characterPreset';
+import { compressMusicCoverBundle } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
-import { sliceLyricsIntoFourBarBlocks } from '../utils/showbizRegionEngine';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { CurrencyInput } from './CurrencyInput';
 
@@ -152,7 +152,7 @@ const AssetThumbSlot: React.FC<{
               alt={title}
               loading="lazy"
               decoding="async"
-              className="h-full w-full object-cover"
+              className="h-full w-full object-cover object-[50%_18%]"
             />
           </button>
           <button
@@ -320,9 +320,15 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const [wavDoMix, setWavDoMix] = useState(true);
   const [wavDoMaster, setWavDoMaster] = useState(true);
   const [wavArrangementNote, setWavArrangementNote] = useState('');
+  const [wavCoverAvatar, setWavCoverAvatar] = useState<string | undefined>(undefined);
+  const [wavCoverThumb, setWavCoverThumb] = useState<string | undefined>(undefined);
+  const [wavCoverDesc, setWavCoverDesc] = useState('');
+  const [wavFeaturingArtist, setWavFeaturingArtist] = useState('');
+  const [wavFeaturingRole, setWavFeaturingRole] = useState('');
   const [wavBridgeToStory, setWavBridgeToStory] = useState(true);
   const [expandedWavId, setExpandedWavId] = useState<string | null>(null);
 
+  const wavCoverInputRef = useRef<HTMLInputElement | null>(null);
   const assetImageInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImageTargetRef = useRef<{
     kind: 'realestate' | 'garage' | 'equipment';
@@ -338,10 +344,6 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     [economy],
   );
   const studioWavFiles = economy.studioWavFiles || [];
-  const wavLyricFourBars = useMemo(
-    () => sliceLyricsIntoFourBarBlocks(wavLyrics),
-    [wavLyrics],
-  );
   const previewWavQuality = useMemo(
     () =>
       computeWavQualityFromStages(
@@ -699,6 +701,20 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     onShowBanner?.('Đã cập nhật tên Phòng thu Studio.', 'info');
   };
 
+  const handlePickWavCover = async (file: File) => {
+    const res = await compressMusicCoverBundle(file);
+    if (!res.ok || !res.coverAvatarData) {
+      onShowBanner?.(res.error || 'Không thể nén ảnh bìa bản thu.', 'err');
+      return;
+    }
+    setWavCoverAvatar(res.coverAvatarData);
+    setWavCoverThumb(res.coverThumbData || res.coverAvatarData);
+    onShowBanner?.(
+      `Đã gắn ảnh bìa bản thu + thumbnail nhẹ (~${res.approxKb || 14} KB).`,
+      'info',
+    );
+  };
+
   const handleCreateStudioWav = () => {
     if (!wavTitle.trim()) {
       onShowBanner?.('Hãy nhập tên bản thu âm trước khi xuất file .wav.', 'err');
@@ -718,6 +734,11 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       masterStatus: wavDoMaster ? 'mastered' : 'unmastered',
       arrangementStatus: wavDoArrange ? 'arranged' : 'draft',
       arrangementNote: wavArrangementNote,
+      coverAvatarData: wavCoverAvatar,
+      coverThumbData: wavCoverThumb,
+      coverDescription: wavCoverDesc,
+      featuringArtist: wavFeaturingArtist,
+      featuringRole: wavFeaturingRole,
       bridgedToStory: wavBridgeToStory,
     });
     if (!res.ok) {
@@ -740,24 +761,32 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
         wav.equippedGearNames && wav.equippedGearNames.length > 0
           ? wav.equippedGearNames.slice(0, 5).join(', ')
           : 'dàn thu cơ bản tại phòng thu';
-      const fourBarPreview = sliceLyricsIntoFourBarBlocks(wav.lyrics)
-        .slice(0, 3)
-        .map((b, idx) => `  [4 bar #${idx + 1}]: ${b.lines.join(' / ')}`)
-        .join('\n');
+      const featText = wav.featuringArtist
+        ? ` (ft. ${wav.featuringArtist}${wav.featuringRole ? ` · ${wav.featuringRole}` : ''})`
+        : '';
+      const coverText = wav.coverDescription?.trim()
+        ? `Ảnh bìa thật (giữ đúng, không bịa khác): ${wav.coverDescription.trim()}\n`
+        : '';
       onBridgeToStory(
         `[Lượt Truyện Phòng Thu Studio — Thu âm · Mix · Master · Xuất ${wav.fileName}]\n` +
-          `${mc.name} dành ${wav.durationLabel} trong "${wav.studioNameSnapshot || studioMetrics.studioName}" (trị giá ${formatUsd(wav.studioValueAtRecordUsd || studioMetrics.studioValueUsd)}, thiết bị đang lắp: ${gearText}) để thực hiện ca khúc "${wav.title}" (${wav.genre}).\n` +
+          `${mc.name} dành ${wav.durationLabel} trong "${wav.studioNameSnapshot || studioMetrics.studioName}" (trị giá ${formatUsd(wav.studioValueAtRecordUsd || studioMetrics.studioValueUsd)}, thiết bị đang lắp: ${gearText}) để thực hiện ca khúc "${wav.title}"${featText} (${wav.genre}).\n` +
           `Quy trình hoàn thiện: ${stagesDone}.${wav.arrangementNote ? ` Ghi chú phối khí: ${wav.arrangementNote}.` : ''}\n` +
+          coverText +
           `Kết quả: Xuất thành công file ${wav.fileName} đạt chất lượng âm thanh ${wav.audioQualityScore}/100.\n` +
-          (fourBarPreview
-            ? `Các đoạn lyric (chia 4 bar) đã thu âm:\n${fourBarPreview}\n`
+          (wav.lyrics?.trim()
+            ? `TOÀN BỘ LỜI BÀI HÁT (FULL LYRICS):\n${wav.lyrics.trim()}\n`
             : '') +
-          `Hãy viết 1 lượt truyện sống động miêu tả trọn vẹn quá trình thu âm, điều chỉnh vocal trên micro, phối khí, mix & master và cảm xúc khi nghe lại file ${wav.fileName} hoàn chỉnh.`,
+          `Hãy viết 1 lượt truyện sống động miêu tả trọn vẹn quá trình thu âm, điều chỉnh vocal trên micro, phối khí, mix & master và cảm xúc khi nghe trọn file ${wav.fileName} hoàn chỉnh (không yêu cầu dán lại lyric, không ép 4 bar nghe thử).`,
       );
     }
     setWavTitle('');
     setWavLyrics('');
     setWavArrangementNote('');
+    setWavCoverAvatar(undefined);
+    setWavCoverThumb(undefined);
+    setWavCoverDesc('');
+    setWavFeaturingArtist('');
+    setWavFeaturingRole('');
     setRecordDrawerOpen(false);
     setExpandedWavId(wav.id);
     onShowBanner?.(
@@ -1913,20 +1942,93 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                         className="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
                       />
 
+                      {/* Featuring (ft.) & Cover Art Bundle */}
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={wavFeaturingArtist}
+                          onChange={(e) => setWavFeaturingArtist(e.target.value)}
+                          placeholder="Nghệ sĩ kết hợp ft. (tùy chọn, VD: Jennie, SZA...)"
+                          className="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:border-fuchsia-400/50 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={wavFeaturingRole}
+                          onChange={(e) => setWavFeaturingRole(e.target.value)}
+                          placeholder="Vai trò ft. (VD: Verse 2, Hook, Producer...)"
+                          className="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:border-fuchsia-400/50 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.08] bg-black/30 p-2">
+                        <input
+                          ref={wavCoverInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) void handlePickWavCover(f);
+                          }}
+                        />
+                        {wavCoverThumb || wavCoverAvatar ? (
+                          <img
+                            src={wavCoverThumb || wavCoverAvatar}
+                            alt="Ảnh bìa .wav"
+                            className="aspect-square h-10 w-10 shrink-0 rounded-lg bg-slate-900 object-cover object-[50%_18%] ring-1 ring-white/15"
+                          />
+                        ) : (
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/[0.05] text-slate-400">
+                            <Camera className="h-4 w-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => wavCoverInputRef.current?.click()}
+                              className="rounded-md bg-sky-500/22 px-2 py-0.5 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/32"
+                            >
+                              {wavCoverAvatar ? 'Đổi ảnh bìa' : '+ Chọn ảnh bìa (.wav)'}
+                            </button>
+                            {wavCoverAvatar && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWavCoverAvatar(undefined);
+                                  setWavCoverThumb(undefined);
+                                }}
+                                className="rounded-md bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-500/30"
+                              >
+                                Gỡ ảnh
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            value={wavCoverDesc}
+                            onChange={(e) => setWavCoverDesc(e.target.value)}
+                            placeholder="Mô tả ngắn ảnh bìa thật (để cắt cảnh NPC mô tả đúng, không bịa)..."
+                            className="w-full rounded-md border border-white/10 bg-black/40 px-2 py-1 text-[10.5px] text-slate-100 placeholder-slate-500 focus:border-sky-400/50 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[10.5px] text-slate-300">
-                          <span>Lời bài hát đầy đủ (Full Lyrics — lưu gắn liền file .wav)</span>
-                          <span className="text-[10px] text-sky-300">
-                            {wavLyricFourBars.length > 0
-                              ? `Chia được ${wavLyricFourBars.length} đoạn × 4 bar`
-                              : 'Mỗi 4 dòng = 1 đoạn 4 bar'}
+                          <span>Lời bài hát đầy đủ (Full Lyrics — lưu trọn bài vào .wav)</span>
+                          <span className="text-[10px] text-sky-300 tabular-nums">
+                            {wavLyrics.trim()
+                              ? `${wavLyrics.trim().split(/\r?\n/).filter((l) => l.trim()).length} dòng`
+                              : 'Giữ nguyên toàn bộ Verse / Chorus / Bridge'}
                           </span>
                         </div>
                         <textarea
                           rows={4}
                           value={wavLyrics}
                           onChange={(e) => setWavLyrics(e.target.value)}
-                          placeholder="Dán toàn bộ lyric vào đây (mỗi câu 1 dòng để NPC nghe và phản hồi theo từng 4 bar)..."
+                          placeholder="Dán toàn bộ lời bài hát (Full Lyrics) vào đây — sẽ lưu nguyên vẹn sang Distro và khi cắt cảnh NPC nghe trọn bài..."
                           className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-100 placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
                         />
                       </div>
@@ -2050,38 +2152,71 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                       <div className="space-y-1.5">
                         {studioWavFiles.map((wav) => {
                           const isExp = expandedWavId === wav.id;
-                          const blocks = sliceLyricsIntoFourBarBlocks(wav.lyrics || '');
+                          const lyricLineCount = (wav.lyrics || '')
+                            .split(/\r?\n/)
+                            .map((l) => l.trim())
+                            .filter(Boolean).length;
+                          const thumbSrc = wav.coverThumbData || wav.coverAvatarData;
                           return (
                             <div
                               key={wav.id}
                               className="space-y-1.5 rounded-xl border border-sky-400/22 bg-[#0b1324]/95 p-2.5"
                             >
                               <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="truncate text-[11.5px] font-extrabold text-white">
-                                      {wav.fileName}
-                                    </span>
-                                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 tabular-nums">
-                                      {wav.audioQualityScore}/100
-                                    </span>
-                                    {wav.releasedToDistro && (
-                                      <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-100">
-                                        Đã lên Distro
+                                <div className="flex min-w-0 flex-1 items-start gap-2">
+                                  {thumbSrc && (
+                                    <img
+                                      src={thumbSrc}
+                                      alt={wav.title}
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="h-10 w-10 aspect-square shrink-0 rounded-lg object-cover object-[50%_18%] ring-1 ring-white/15"
+                                    />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="truncate text-[11.5px] font-extrabold text-white">
+                                        {wav.fileName}
                                       </span>
+                                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 tabular-nums">
+                                        {wav.audioQualityScore}/100
+                                      </span>
+                                      {wav.featuringArtist && (
+                                        <span className="rounded bg-fuchsia-500/22 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                                          ft. {wav.featuringArtist}
+                                        </span>
+                                      )}
+                                      {wav.releasedToDistro && (
+                                        <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-100">
+                                          Đã lên Distro
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] text-slate-400">
+                                      “{wav.title}”
+                                      {wav.featuringArtist
+                                        ? ` (ft. ${wav.featuringArtist}${wav.featuringRole ? ` · ${wav.featuringRole}` : ''})`
+                                        : ''}{' '}
+                                      · {wav.genre} · {wav.durationLabel}
+                                      {wav.storyTimeLabel ? ` · ${wav.storyTimeLabel}` : ''}
+                                    </div>
+                                    {wav.coverDescription && (
+                                      <div className="mt-0.5 truncate text-[9.5px] text-sky-300/90">
+                                        Ảnh bìa: {wav.coverDescription}
+                                      </div>
                                     )}
-                                  </div>
-                                  <div className="mt-0.5 text-[10px] text-slate-400">
-                                    “{wav.title}” · {wav.genre} · {wav.durationLabel}
-                                    {wav.storyTimeLabel ? ` · ${wav.storyTimeLabel}` : ''}
                                   </div>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedWavId(isExp ? null : wav.id)}
-                                  className="rounded-lg bg-white/[0.06] px-2 py-1 text-[10px] text-slate-300 hover:bg-white/[0.12]"
+                                  className="shrink-0 rounded-lg bg-white/[0.06] px-2 py-1 text-[10px] text-slate-300 hover:bg-white/[0.12]"
                                 >
-                                  {isExp ? 'Ẩn lyric' : `Xem lyric (${blocks.length}×4bar)`}
+                                  {isExp
+                                    ? 'Ẩn lyric'
+                                    : lyricLineCount > 0
+                                      ? `Full lyric (${lyricLineCount} dòng)`
+                                      : 'Xem lyric'}
                                 </button>
                               </div>
 
@@ -2126,18 +2261,11 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                               </div>
 
                               {isExp && (
-                                <div className="space-y-1.5 rounded-lg bg-black/35 p-2 text-[10.5px] text-slate-200">
-                                  {blocks.length > 0 ? (
-                                    blocks.map((b, idx) => (
-                                      <div key={`${wav.id}_b_${idx}`} className="rounded bg-white/[0.04] px-2 py-1.5">
-                                        <div className="text-[9.5px] font-bold text-sky-300">
-                                          Đoạn 4 bar #{idx + 1} (Bar {idx * 4 + 1}–{idx * 4 + b.lines.length})
-                                        </div>
-                                        <div className="mt-0.5 whitespace-pre-line text-[10.5px] leading-snug text-slate-200">
-                                          {b.lines.join('\n')}
-                                        </div>
-                                      </div>
-                                    ))
+                                <div className="max-h-60 overflow-y-auto rounded-lg bg-black/35 p-2.5 text-[10.5px] leading-relaxed text-slate-200">
+                                  {wav.lyrics && wav.lyrics.trim() ? (
+                                    <pre className="whitespace-pre-wrap font-sans text-[10.5px] leading-relaxed text-slate-200">
+                                      {wav.lyrics.trim()}
+                                    </pre>
                                   ) : (
                                     <div className="text-slate-400">Chưa nhập lyric cho bản thu này.</div>
                                   )}
@@ -2159,12 +2287,17 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const fourBarText = blocks
-                                        .slice(0, 4)
-                                        .map((b, idx) => `[4 bar #${idx + 1}]: ${b.lines.join(' / ')}`)
-                                        .join('\n');
+                                      const fullLyric = (wav.lyrics || '').trim();
+                                      const ftLine = wav.featuringArtist
+                                        ? `\n- Hợp tác Featuring (ft.): ${wav.featuringArtist}${wav.featuringRole ? ` (${wav.featuringRole})` : ''}`
+                                        : '';
+                                      const coverLine = wav.coverDescription
+                                        ? `\n- Ảnh bìa thật đã lưu: ${wav.coverDescription}`
+                                        : wav.coverAvatarData || wav.coverThumbData
+                                          ? '\n- Ảnh bìa: Đã đính kèm ảnh bìa chính thức (không tự bịa mô tả ảnh bìa khác).'
+                                          : '';
                                       onBridgeToStory(
-                                        `[Phòng thu Studio — Nghe lại file ${wav.fileName}]\n${mc.name} mở file ${wav.fileName} ("${wav.title}" · ${wav.genre} · Chất lượng ${wav.audioQualityScore}/100 · Mix: ${wav.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${wav.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'}) để nghe kiểm tra hoặc cho NPC trong phòng nghe thử.\n${fourBarText ? `Lyric chia từng 4 bar (nếu NPC nghe nhạc, hãy phản hồi tuần tự từng đoạn 4 bar):\n${fourBarText}` : ''}`,
+                                        `[Phòng thu Studio — Nghe trọn bài file ${wav.fileName}]\n${mc.name} mở file ${wav.fileName} ("${wav.title}" · ${wav.genre} · Chất lượng ${wav.audioQualityScore}/100 · Phối khí: ${wav.arrangementStatus === 'arranged' ? 'Đã phối' : 'Bản nháp'} / Mix: ${wav.mixStatus === 'mixed' ? 'Đã mix' : 'Thô'} / Master: ${wav.masterStatus === 'mastered' ? 'Đã master' : 'Chưa'}).${ftLine}${coverLine}\n${fullLyric ? `TOÀN BỘ LYRIC CHÍNH THỨC (NPC được nghe trọn vẹn từ đầu đến cuối — không cắt 4 bar, phản hồi tự nhiên theo cá tính riêng và đúng mối quan hệ trong truyện):\n${fullLyric}` : ''}`,
                                       );
                                     }}
                                     className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-white/[0.06] px-2 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.12]"

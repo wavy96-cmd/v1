@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDown,
   ArrowDownRight,
@@ -21,6 +28,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -51,6 +59,10 @@ import {
   getShowbizRegionMeta,
   resolveShowbizRegion,
 } from '../utils/showbizRegionEngine';
+import {
+  createChartShareSocialPost,
+  type ChartShareSocialPayload,
+} from '../utils/showbizSyncEngine';
 import { VirtualList } from './VirtualList';
 
 type SpotifySubTab = ShowbizSpotifyChartId | 'catalog' | 'playlists';
@@ -96,7 +108,7 @@ const SpotifyTrackCover: React.FC<{
 
   if (resolvedUrl && !failed) {
     return (
-      <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-zinc-900 ring-1 ring-white/15">
+      <div className="aspect-square h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-zinc-900 ring-1 ring-white/15">
         <img
           src={resolvedUrl}
           alt={title}
@@ -104,13 +116,13 @@ const SpotifyTrackCover: React.FC<{
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover object-[50%_18%]"
         />
       </div>
     );
   }
   return (
-    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500/80 to-zinc-900 text-zinc-950 ring-1 ring-emerald-400/30">
+    <div className="flex aspect-square h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-slate-800 via-slate-900 to-emerald-950 text-emerald-300 ring-1 ring-emerald-400/25">
       <Disc3 className="h-5 w-5" />
     </div>
   );
@@ -121,7 +133,8 @@ const SpotifyChartRow: React.FC<{
   entry: ShowbizSpotifyChartEntry;
   coverSrc?: string;
   onBridge: (entry: ShowbizSpotifyChartEntry) => void;
-}> = React.memo(({ entry, coverSrc, onBridge }) => {
+  onShare?: (entry: ShowbizSpotifyChartEntry) => void;
+}> = React.memo(({ entry, coverSrc, onBridge, onShare }) => {
   const delta = entry.prevRank - entry.rank;
   const isUp = delta > 0;
   const isDown = delta < 0;
@@ -180,6 +193,11 @@ const SpotifyChartRow: React.FC<{
           >
             {entry.title}
           </span>
+          {entry.featuringArtist && (
+            <span className="shrink-0 rounded bg-fuchsia-500/20 px-1 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
+              ft. {entry.featuringArtist}
+            </span>
+          )}
           {entry.isMcTrack && (
             <span className="shrink-0 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200">
               Bạn
@@ -208,6 +226,16 @@ const SpotifyChartRow: React.FC<{
           <div>Tổng {formatCompactCountDot(entry.totalStreams)}</div>
           <div>Đỉnh #{entry.peakRank}</div>
         </div>
+        {onShare && (
+          <button
+            type="button"
+            onClick={() => onShare(entry)}
+            title="Chia sẻ thứ hạng Spotify về Trang cá nhân MXH"
+            className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-xl bg-sky-500/12 text-sky-200 ring-1 ring-inset ring-sky-400/25 transition-colors hover:bg-sky-500/25 hover:text-sky-50"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onBridge(entry)}
@@ -387,6 +415,11 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
     const subTabsDrag = useHorizontalDragScroll(subTabsRef);
     const [limit, setLimit] = useState<SpotifyLimitMode>(10);
     const [query, setQuery] = useState('');
+    const deferredQuery = useDeferredValue(query);
+    const [shareDraft, setShareDraft] = useState<ChartShareSocialPayload | null>(
+      null,
+    );
+    const [shareCaption, setShareCaption] = useState('');
 
     // Playlist cá nhân state
     const playlists = useMemo(
@@ -410,6 +443,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
     const [playlistSourceLimit, setPlaylistSourceLimit] =
       useState<SpotifyLimitMode>(10);
     const [playlistSourceQuery, setPlaylistSourceQuery] = useState('');
+    const deferredPlaylistSourceQuery = useDeferredValue(playlistSourceQuery);
     const [isDropZoneActive, setIsDropZoneActive] = useState(false);
 
     useEffect(() => {
@@ -500,7 +534,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
           addedAt: 0,
         }));
       }
-      const q = playlistSourceQuery.trim().toLowerCase();
+      const q = deferredPlaylistSourceQuery.trim().toLowerCase();
       const filtered = q
         ? base.filter((t) =>
             `${t.title} ${t.artist} ${t.genre || ''} ${t.sourceRank || ''}`
@@ -515,7 +549,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
       catalogPickableTracks,
       spotifyCharts.global_100,
       spotifyCharts.viral_50,
-      playlistSourceQuery,
+      deferredPlaylistSourceQuery,
       playlistSourceLimit,
     ]);
 
@@ -542,19 +576,19 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
     }, [spotifyCharts, subTab]);
 
     const filteredEntries = useMemo(() => {
-      const q = query.trim().toLowerCase();
+      const q = deferredQuery.trim().toLowerCase();
       if (!q) return activeBoardEntries;
       return activeBoardEntries.filter((e) =>
-        `${e.title} ${e.artist} ${e.genre || ''} ${e.rank}`
+        `${e.title} ${e.artist} ${e.featuringArtist || ''} ${e.genre || ''} ${e.rank}`
           .toLowerCase()
           .includes(q),
       );
-    }, [activeBoardEntries, query]);
+    }, [activeBoardEntries, deferredQuery]);
 
     const visibleEntries = useMemo(() => {
-      if (query.trim()) return filteredEntries;
+      if (deferredQuery.trim()) return filteredEntries;
       return filteredEntries.slice(0, limit);
-    }, [filteredEntries, limit, query]);
+    }, [filteredEntries, limit, deferredQuery]);
 
     const mainEntryOnBoard = useMemo(
       () => activeBoardEntries.find((e) => e.isMcTrack) || null,
@@ -626,12 +660,30 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               : entry.board === 'viral_50'
                 ? 'Spotify Viral 50'
                 : 'Spotify Top 100 Thể loại';
+        const matchedRel =
+          (entry.releaseId
+            ? (phone.musicReleases || []).find((r) => r.id === entry.releaseId)
+            : undefined) ||
+          (phone.musicReleases || []).find(
+            (r) =>
+              normalizeCharacterKey(r.title) ===
+              normalizeCharacterKey(entry.title),
+          );
+        const featName = entry.featuringArtist || matchedRel?.featuringArtist;
+        const featText = featName ? ` (ft. ${featName})` : '';
+        const coverText = matchedRel?.coverDescription
+          ? `\n- Ảnh bìa chính thức: ${matchedRel.coverDescription} (KHÔNG tự bịa ảnh bìa khác).`
+          : '';
+        const fullLyric = (matchedRel?.lyrics || '').trim();
+        const lyricText = fullLyric
+          ? `\n- Toàn bộ lyric chính thức (NPC & người nghe thưởng thức trọn vẹn cả bài — không cắt 4 bar, phản hồi tự nhiên đa sắc thái):\n${fullLyric.slice(0, 6000)}`
+          : '';
         onBridgeToStory(
-          `[Cập nhật từ Spotify — ${boardLabel}]\nCa khúc "${entry.title}" của ${entry.artist} đang giữ hạng #${entry.rank} với ${formatCompactCountDot(entry.dailyStreams)} lượt nghe/ngày (tổng ${formatCompactCountDot(entry.totalStreams)} streams, đỉnh #${entry.peakRank}). Hãy đưa thông tin bảng xếp hạng Spotify này vào mạch truyện hiện tại một cách tự nhiên.`,
+          `[Cập nhật từ Spotify — ${boardLabel}]\nCa khúc "${entry.title}"${featText} của ${entry.artist} đang giữ hạng #${entry.rank} với ${formatCompactCountDot(entry.dailyStreams)} lượt nghe/ngày (tổng ${formatCompactCountDot(entry.totalStreams)} streams, đỉnh #${entry.peakRank}).${coverText}${lyricText}\nHãy đưa thông tin bảng xếp hạng Spotify này vào mạch truyện hiện tại một cách tự nhiên.`,
           { autoSend: true },
         );
       },
-      [onBridgeToStory, regionMeta.spotifyRegionalLabel],
+      [onBridgeToStory, phone.musicReleases, regionMeta.spotifyRegionalLabel],
     );
 
     const handleBridgeCatalogTrack = (rel: ShowbizMusicRelease) => {
@@ -643,11 +695,54 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               .map((t) => `#${t.trackNumber} ${t.title}`)
               .join(', ')})`
           : '';
+      const featText = rel.featuringArtist
+        ? ` ft. ${rel.featuringArtist}${rel.featuringRole ? ` (${rel.featuringRole})` : ''}`
+        : '';
+      const coverText = rel.coverDescription
+        ? `\n- Ảnh bìa chính thức: ${rel.coverDescription} (KHÔNG tự bịa mô tả ảnh bìa khác).`
+        : rel.coverPrompt
+          ? `\n- Concept ảnh bìa thật: ${rel.coverPrompt}`
+          : '';
+      const fullLyric = (rel.lyrics || '').trim();
+      const lyricText = fullLyric
+        ? `\n- Toàn bộ lyric chính thức (NPC nghe trọn bài từ đầu đến cuối, phản hồi tự nhiên theo cá tính riêng và đúng mối quan hệ trong truyện):\n${fullLyric.slice(0, 6000)}`
+        : '';
       onBridgeToStory(
-        `[Spotify Artist Dashboard — ${mc.name}]\nSản phẩm "${rel.title}"${epNote} (${rel.genre}) trên Spotify hiện đạt ${formatCompactCountDot(spStreams)} tổng lượt stream${rel.spotifyDailyStreams ? ` (${formatCompactCountDot(rel.spotifyDailyStreams)}/ngày)` : ''}, đưa lượng người nghe hàng tháng của ${mc.name} lên ${formatCompactCountDot(fame.spotifyMonthlyListeners)}. Hãy tiếp diễn mạch truyện theo đúng quy mô thực tế này.`,
+        `[Spotify Artist Dashboard — ${mc.name}]\nSản phẩm "${rel.title}"${featText}${epNote} (${rel.genre}) trên Spotify hiện đạt ${formatCompactCountDot(spStreams)} tổng lượt stream${rel.spotifyDailyStreams ? ` (${formatCompactCountDot(rel.spotifyDailyStreams)}/ngày)` : ''}, đưa lượng người nghe hàng tháng của ${mc.name} lên ${formatCompactCountDot(fame.spotifyMonthlyListeners)}.${coverText}${lyricText}\nHãy tiếp diễn mạch truyện theo đúng quy mô thực tế này.`,
         { autoSend: true },
       );
     };
+
+    const handleConfirmShareDraft = useCallback(
+      (alsoBridge: boolean) => {
+        if (!shareDraft) return;
+        let eventSummary = '';
+        let postedContent = '';
+        onUpdatePhone((prevPhone) => {
+          const res = createChartShareSocialPost(stateRef.current, prevPhone, {
+            ...shareDraft,
+            caption: shareCaption.trim() || undefined,
+          });
+          eventSummary = res.eventSummary;
+          postedContent = res.post.content;
+          return res.nextPhone;
+        });
+        if (alsoBridge) {
+          onBridgeToStory(
+            `[Chia sẻ Spotify về Trang cá nhân MXH — ${shareDraft.boardLabel}]\n${mc.name} vừa chia sẻ "${shareDraft.title}"${shareDraft.featuringArtist ? ` (ft. ${shareDraft.featuringArtist})` : ''} — ${shareDraft.artist} (#${shareDraft.rank} ${shareDraft.boardLabel} · ${shareDraft.streamsLabel}) lên trang cá nhân:\n"${postedContent}"\nHãy lồng ghép phản ứng của fan, đồng nghiệp và mạch truyện một cách tự nhiên.`,
+            { autoSend: true },
+          );
+        }
+        setShareDraft(null);
+        setShareCaption('');
+        onShowBanner?.(
+          eventSummary ||
+            `Đã chia sẻ "${shareDraft.title}" về Trang cá nhân MXH!`,
+          'info',
+        );
+      },
+      [mc.name, onBridgeToStory, onShowBanner, onUpdatePhone, shareCaption, shareDraft],
+    );
 
     const handleCreatePlaylist = () => {
       const name = newPlaylistName.trim();
@@ -878,7 +973,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
       const releaseIds = new Set<string>();
       for (const rel of phone.musicReleases || []) {
         releaseIds.add(rel.id);
-        const cov = (rel.coverAvatarData || '').trim();
+        const cov = (rel.coverThumbData || rel.coverAvatarData || '').trim();
         if (!cov) continue;
         byId.set(rel.id, cov);
         const rk = normalizeCharacterKey(rel.title);
@@ -917,6 +1012,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
 
     const resolveSpotifyEntryCover = useCallback(
       (entry: ShowbizSpotifyChartEntry): string | undefined => {
+        if (entry.coverThumbData) return entry.coverThumbData;
         // 1. Always prioritize valid iTunes coverUrl first
         if (isValidItunesCoverUrl(entry.coverUrl)) return entry.coverUrl;
 
@@ -925,13 +1021,13 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
           return undefined;
         }
 
-        // 3. Only use Main's release art / avatar for Main's own authored songs AFTER iTunes returned no match
+        // 3. Use Main's own release art if present, else avatar after iTunes miss
+        const ownRelCover =
+          (entry.releaseId ? mcReleaseCoverLookup.byId.get(entry.releaseId) : undefined) ||
+          mcReleaseCoverLookup.byTitle.get(normalizeCharacterKey(entry.title));
+        if (ownRelCover) return ownRelCover;
         if (mcSpotifyItunesMissedIds.has(entry.id)) {
-          return (
-            (entry.releaseId ? mcReleaseCoverLookup.byId.get(entry.releaseId) : undefined) ||
-            mcReleaseCoverLookup.byTitle.get(normalizeCharacterKey(entry.title)) ||
-            mcFallbackCover
-          );
+          return mcFallbackCover;
         }
         return undefined;
       },
@@ -941,6 +1037,72 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
         mcReleaseCoverLookup,
         mcFallbackCover,
       ],
+    );
+
+    const handleOpenShareSpotifyEntry = useCallback(
+      (entry: ShowbizSpotifyChartEntry) => {
+        const boardLabel =
+          entry.board === 'global_100'
+            ? 'Spotify Top 100 Global'
+            : entry.board === 'regional_100'
+              ? `Spotify ${regionMeta.spotifyRegionalLabel}`
+              : entry.board === 'viral_50'
+                ? 'Spotify Viral 50'
+                : 'Spotify Top 100 Thể loại';
+        const matchedRel =
+          (entry.releaseId
+            ? (phone.musicReleases || []).find((r) => r.id === entry.releaseId)
+            : undefined) ||
+          (phone.musicReleases || []).find(
+            (r) =>
+              normalizeCharacterKey(r.title) ===
+              normalizeCharacterKey(entry.title),
+          );
+        const cov = resolveSpotifyEntryCover(entry);
+        const thumb =
+          entry.coverThumbData ||
+          matchedRel?.coverThumbData ||
+          (cov && cov.length <= 26_000 ? cov : undefined);
+        setShareDraft({
+          title: entry.title,
+          artist: entry.artist,
+          featuringArtist: entry.featuringArtist || matchedRel?.featuringArtist,
+          boardLabel,
+          rank: entry.rank,
+          peakRank: entry.peakRank,
+          streamsLabel: `${formatCompactCountDot(entry.dailyStreams)}/ngày · Tổng ${formatCompactCountDot(entry.totalStreams)}`,
+          coverImage: matchedRel?.coverAvatarData || cov || thumb,
+          coverThumbData: thumb,
+          isMcTrack: isSpotifyEntryOwnedByMain(entry),
+        });
+        setShareCaption('');
+      },
+      [
+        isSpotifyEntryOwnedByMain,
+        phone.musicReleases,
+        regionMeta.spotifyRegionalLabel,
+        resolveSpotifyEntryCover,
+      ],
+    );
+
+    const handleOpenShareCatalogTrack = useCallback(
+      (rel: ShowbizMusicRelease) => {
+        const spStreams = rel.spotifyStreams || Math.round(rel.viewsCount * 0.45);
+        const spDaily = rel.spotifyDailyStreams || Math.round(spStreams * 0.14);
+        setShareDraft({
+          title: rel.title,
+          artist: rel.artistName || mc.name,
+          featuringArtist: rel.featuringArtist,
+          boardLabel: 'Spotify Artist',
+          rank: 1,
+          streamsLabel: `${formatCompactCountDot(spStreams)} streams (${formatCompactCountDot(spDaily)}/ngày)`,
+          coverImage: rel.coverAvatarData || rel.coverThumbData,
+          coverThumbData: rel.coverThumbData || rel.coverAvatarData,
+          isMcTrack: true,
+        });
+        setShareCaption('');
+      },
+      [mc.name],
     );
 
     // Source 2: Auto-fetch iTunes single/album covers sequentially (3 songs/wave, 150ms delay) for ALL rows lacking valid iTunes coverUrl
@@ -1056,9 +1218,10 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
           entry={item}
           coverSrc={resolveSpotifyEntryCover(item)}
           onBridge={handleBridgeEntry}
+          onShare={handleOpenShareSpotifyEntry}
         />
       ),
-      [handleBridgeEntry, resolveSpotifyEntryCover],
+      [handleBridgeEntry, handleOpenShareSpotifyEntry, resolveSpotifyEntryCover],
     );
 
     const getPlaylistSourceKey = useCallback(
@@ -1186,6 +1349,67 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
           </div>
         </div>
 
+        {/* INLINE SHARE-TO-PROFILE COMPOSER */}
+        {shareDraft && (
+          <div className="space-y-2 rounded-2xl border border-emerald-400/35 bg-[#0d1c17] p-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <SpotifyTrackCover
+                  src={shareDraft.coverThumbData || shareDraft.coverImage}
+                  title={shareDraft.title}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-emerald-200">
+                    Chia sẻ Spotify về Trang cá nhân MXH
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-300">
+                    {shareDraft.boardLabel} #{shareDraft.rank} · “{shareDraft.title}”
+                    {shareDraft.featuringArtist
+                      ? ` (ft. ${shareDraft.featuringArtist})`
+                      : ''}{' '}
+                    — {shareDraft.artist}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareDraft(null);
+                  setShareCaption('');
+                }}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={shareCaption}
+              onChange={(e) => setShareCaption(e.target.value)}
+              placeholder="Viết cảm nghĩ kèm bài share (bỏ trống sẽ tự tạo caption)..."
+              className="min-h-[38px] w-full rounded-xl bg-[#070d0b] px-3 text-xs text-zinc-100 placeholder:text-zinc-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-emerald-400/50"
+            />
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleConfirmShareDraft(false)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-sky-500/25 px-3 text-[11px] font-bold text-sky-50 ring-1 ring-inset ring-sky-400/45 hover:bg-sky-500/35"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>Đăng về Trang cá nhân</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmShareDraft(true)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-[11px] font-bold text-zinc-950 hover:bg-emerald-400"
+              >
+                <BookOpenCheck className="h-3.5 w-3.5" />
+                <span>Đăng &amp; Đưa vào truyện</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* CHARTS VIEW (Global 100 / Regional 100 / Viral 50 / Genre 100) */}
         {subTab !== 'catalog' && subTab !== 'playlists' && (
           <div className="space-y-2.5">
@@ -1271,6 +1495,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                       entry={item}
                       coverSrc={resolveSpotifyEntryCover(item)}
                       onBridge={handleBridgeEntry}
+                      onShare={handleOpenShareSpotifyEntry}
                     />
                   ))}
                 </div>
@@ -1359,7 +1584,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                     >
                       <div className="flex items-center gap-2.5">
                         <SpotifyTrackCover
-                          src={rel.coverAvatarData}
+                          src={rel.coverThumbData || rel.coverAvatarData}
                           title={rel.title}
                         />
                         <div className="min-w-0 flex-1">
@@ -1367,6 +1592,11 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                             <span className="truncate text-xs font-bold text-white">
                               {rel.title}
                             </span>
+                            {rel.featuringArtist && (
+                              <span className="shrink-0 rounded bg-fuchsia-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
+                                ft. {rel.featuringArtist}
+                              </span>
+                            )}
                             {rel.tracks && rel.tracks.length > 0 && (
                               <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/30">
                                 EP · {rel.tracks.length} bài
@@ -1409,14 +1639,24 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                             </p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleBridgeCatalogTrack(rel)}
-                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/30 whitespace-nowrap"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          <span>Vào truyện</span>
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenShareCatalogTrack(rel)}
+                            title="Chia sẻ sản phẩm này về Trang cá nhân MXH"
+                            className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-200 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/25"
+                          >
+                            <Share2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleBridgeCatalogTrack(rel)}
+                            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/30 whitespace-nowrap"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            <span>Vào truyện</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

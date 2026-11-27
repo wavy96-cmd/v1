@@ -23,7 +23,7 @@ export function ResolvedAvatarImage({
   src,
   alt,
   keyHint,
-  className = 'h-full w-full object-cover',
+  className = 'h-full w-full object-cover object-[50%_18%]',
   compactError = false,
   onClick,
   onLoadError,
@@ -67,9 +67,9 @@ export function ResolvedAvatarImage({
     return (
       <div
         title="Không tải được ảnh (link lỗi hoặc bị chặn CORS)"
-        className="flex h-full w-full flex-col items-center justify-center gap-1 bg-rose-950/45 p-1 text-center text-rose-200"
+        className="flex h-full w-full flex-col items-center justify-center gap-1 bg-slate-900/95 p-1 text-center text-slate-300 ring-1 ring-inset ring-white/10"
       >
-        <AlertCircle className="h-4 w-4 shrink-0 text-rose-300" />
+        <AlertCircle className="h-4 w-4 shrink-0 text-slate-400" />
         {!compactError && (
           <>
             <span className="text-[9px] font-semibold leading-tight">
